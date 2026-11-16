@@ -214,3 +214,8 @@ def parse_document(path: Path, *, original_name: str | None = None) -> dict:
             "content_too_large", f"解析正文超过 {MAX_CHARS} 字符上限")
     return {"format": fmt, "title": title, "text": text,
             "char_count": len(text), "size_bytes": size}
+
+
+def markdown_to_text(src: str) -> str:
+    """把 Markdown 正文转成规整纯文本（供文章/网页来源统一入库）。"""
+    return _markdown_to_text(src)

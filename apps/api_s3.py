@@ -1,13 +1,14 @@
 """S3 API：媒体入库、完整性报告、字幕轨道与分段。"""
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 from apps.adapters import adapter_from_settings, resolve_adapter
-from apps.adapters.base import AcquireError
+from apps.adapters.base import AcquireError, ErrorCode
 from apps.core.acquire import AcquisitionManager
 from apps.core.integrity import check_media
 from apps.core.intake import CaptionIntake, MediaIntake
@@ -136,11 +137,6 @@ def _set_job(app, job_id, *, stage=None, progress=None, status=None,
                           result=result, error=error, title=title, video_id=video_id)
 
 
-def _fail(app, job_id, error: dict, *, stage: str = "失败") -> None:
-    """统一失败出口：结构化错误 + 日志（含堆栈由调用方另行记录）。"""
-    app.state.jobs.fail(job_id, error, stage=stage)
-
-
 class TaskCancelled(Exception):
     pass
 
@@ -178,6 +174,60 @@ async def _wait_slot(sem, app, job_id: str) -> None:
     await sem.acquire()
 
 
+async def _import_douyin_article(app, job_id: str, body: IntakeIn, cred) -> None:
+    """抖音文章（图文/长文）导入：解析正文 → 统一落成文档条目。
+
+    抖音 /article/{id} 页面没有视频流（video 节点只有音频/封面），
+    走视频管线必然失败；这里改为抓取 article_info 的 Markdown 正文入库。
+    """
+    st = app.state
+    db = st.db
+    from apps.adapters.douyin import DouyinAdapter
+    from apps.core.docparse import markdown_to_text
+    from apps.core.docstore import import_text_document
+
+    _set_job(app, job_id, stage="解析抖音文章", progress=20)
+    ad = DouyinAdapter(yt_dlp_path=st.settings.yt_dlp_path,
+                       ffprobe=st.settings.ffprobe_path,
+                       cookie_provider=cred,
+                       cookie_tmp_dir=st.settings.media.temp / "cookies",
+                       cookies_from_browser=st.settings.ytdlp_cookies_from_browser,
+                       use_browser=st.settings.douyin_use_browser,
+                       browser_path=st.settings.douyin_browser_path)
+    art = await ad.fetch_article(body.source)
+    await _checkpoint(app, job_id)
+
+    markdown = (art.get("markdown") or "").strip()
+    if not markdown:
+        raise AcquireError(ErrorCode.FORMAT_CHANGED,
+                           "未能获取到抖音文章正文（可能需要登录或该文章不可访问）")
+    text = markdown_to_text(markdown)
+    if not text.strip():
+        raise AcquireError(ErrorCode.FORMAT_CHANGED, "抖音文章正文为空，无法导入")
+
+    _set_job(app, job_id, stage="写入文档库", progress=80)
+    docs_dir = Path(st.settings.data_root) / "documents"
+    with st.db_lock:
+        video = import_text_document(
+            db, docs_dir,
+            title=art.get("title") or "抖音文章",
+            content=text,
+            source_url=art.get("source_url") or body.source,
+            platform_video_id=("douyin_article_" + (art.get("id") or
+                                                    hashlib.sha256(body.source.encode()).hexdigest()[:16])),
+            author=art.get("author"),
+            fmt="markdown")
+
+    _set_job(app, job_id, stage="完成", progress=100, status="done",
+             title=video["title"], video_id=video["id"], result={
+                 "kind": "document",
+                 "video": {"id": video["id"], "title": video["title"], "duration_ms": 0},
+                 "document": {"char_count": len(text), "format": "markdown",
+                              "read_time_sec": art.get("read_time_sec") or 0},
+                 "source": body.source,
+             })
+
+
 async def _run_intake(app, job_id: str, body: IntakeIn):
     st = app.state
     db = st.db
@@ -191,6 +241,10 @@ async def _run_intake(app, job_id: str, body: IntakeIn):
     try:
         await _checkpoint(app, job_id)
         _set_job(app, job_id, stage="解析链接/文件", progress=8)
+        from apps.adapters.douyin import is_douyin_article_url
+        if is_douyin_article_url(body.source):
+            await _import_douyin_article(app, job_id, body, cred)
+            return
         ad = adapter_from_settings(body.source, st.settings, cookie_provider=cred,
                                    cookie_tmp_dir=st.settings.media.temp / "cookies")
         meta = await ad.probe(body.source)
@@ -303,12 +357,13 @@ async def _run_intake(app, job_id: str, body: IntakeIn):
     except TaskCancelled:
         _set_job(app, job_id, status="cancelled", stage="已取消")
     except AcquireError as e:
-        _fail(app, job_id, e.to_error())
+        # 结构化失败：带阶段/建议/脱敏原始输出，前端「失败详情」可见
+        st.jobs.fail(job_id, e.to_error())
     except Exception as e:  # noqa: BLE001
         # 未知异常：必须落堆栈到日志，否则「看不到失败原因」无法排查
         from apps.adapters._util import tail
         log.exception("导入任务异常 id=%s source=%s", job_id, (body.source or "")[:200])
-        _fail(app, job_id, {
+        st.jobs.fail(job_id, {
             "code": "internal",
             "message": f"{type(e).__name__}: {str(e)[:300]}",
             "detail": tail(str(e), 1200),

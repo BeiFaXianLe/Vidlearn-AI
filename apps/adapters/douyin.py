@@ -19,6 +19,13 @@ from apps.core import douyin_browser
 
 DOUYIN_HOST_RE = re.compile(r"(v\.douyin\.com|www\.douyin\.com|douyin\.com)/", re.I)
 _SHARE_URL_RE = re.compile(r"https?://[^\s\"'<>]+")
+# 抖音长文/图文文章页：https://www.douyin.com/article/{id}
+_ARTICLE_URL_RE = re.compile(r"douyin\.com/article/(\d+)", re.I)
+
+
+def is_douyin_article_url(source: str) -> bool:
+    """判断是否为抖音文章（图文/长文）链接。"""
+    return bool(_ARTICLE_URL_RE.search(normalize_douyin_url(source)))
 
 
 def _safe_unlink(p: Path | None, attempts: int = 15) -> None:
@@ -155,12 +162,93 @@ class DouyinAdapter:
                     "message": "Cookie 缺少 ttwid/msToken/sessionid 等关键字段"}
         return {"ok": True, "keys": keys, "message": "已配置（抖音无离线登录校验，导入时以实际解析为准）"}
 
+    def _login_cookies(self) -> dict[str, str] | None:
+        """从凭证库取抖音 Cookie（dict），供浏览器通道注入登录态。"""
+        if not self._cookies:
+            return None
+        try:
+            c = self._cookies.get("douyin")
+        except Exception:
+            return None
+        return dict(c) if c else None
+
+    def _browser_kwargs(self) -> dict:
+        """浏览器通道所需的登录态参数。
+
+        - profile_dir：扫码登录后的持久化 profile（若配置）；
+        - cookies：已采集的登录 Cookie（有则始终附带，用于需要登录/风控较严的场景；
+          注入到干净的 headless context 上，不依赖 profile 是否配置）。
+        """
+        kw: dict = {"browser_path": self._browser_path or None,
+                    "profile_dir": self._profile_dir or None}
+        ck = self._login_cookies()
+        if ck:
+            kw["cookies"] = ck
+        return kw
+
+    # ---------- 收藏夹读取（登录态，复用浏览器通道拦截签名接口） ----------
+    async def fetch_fav_folders(self) -> dict:
+        """读取当前登录抖音账号的收藏夹（收藏合集）列表。
+
+        复用 Playwright 浏览器通道在页面上下文拦截 `collects/list`，
+        不裸 HTTP（抖音 web 接口需 a_bogus 签名）。返回：
+        {"user": str, "folders": [{"id","title","count","cover"}]}
+        """
+        if not self._browser_enabled():
+            raise AcquireError(
+                ErrorCode.INTERNAL,
+                "抖音收藏导入需要启用浏览器通道（需安装 playwright + 本机 Chrome/Edge）")
+        try:
+            r = await douyin_browser.fetch_collect_folders(**self._browser_kwargs())
+        except douyin_browser.DouyinResolveError as e:
+            raise self._map_browser_error(e)
+        return {"user": r.get("user") or "", "folders": r.get("folders") or []}
+
+    async def fetch_fav_items(self, collects_id: str, *, cursor: int = 0,
+                              count: int = 20) -> dict:
+        """读取某个抖音收藏夹内的视频，返回 aweme_id 对应的视频链接供批量导入复用。
+
+        失效（已删除/私密）的视频没有 aweme_id，直接跳过，不产生半成品。
+        """
+        if not self._browser_enabled():
+            raise AcquireError(
+                ErrorCode.INTERNAL,
+                "抖音收藏导入需要启用浏览器通道（需安装 playwright + 本机 Chrome/Edge）")
+        try:
+            r = await douyin_browser.fetch_collect_videos(
+                str(collects_id), cursor=cursor, count=count, **self._browser_kwargs())
+        except douyin_browser.DouyinResolveError as e:
+            raise self._map_browser_error(e)
+        return {
+            "collects_id": str(collects_id),
+            "cursor": r.get("cursor", 0),
+            "has_more": bool(r.get("has_more")),
+            "items": r.get("items") or [],
+        }
+
+    # ---------- 文章（图文/长文）解析 ----------
+    async def fetch_article(self, url: str) -> dict:
+        """解析抖音文章页（/article/{id}），返回标题+正文 Markdown+作者等。
+
+        复用浏览器通道拦截 `aweme/detail`，从 `article_info.article_content`
+        取 Markdown 正文（长文）或摘要；需要登录态时注入已保存的 Cookie。
+        """
+        if not self._browser_enabled():
+            raise AcquireError(
+                ErrorCode.INTERNAL,
+                "抖音文章导入需要启用浏览器通道（需安装 playwright + 本机 Chrome/Edge）")
+        url = normalize_douyin_url(url)
+        try:
+            return await douyin_browser.resolve_article(url, **self._browser_kwargs())
+        except douyin_browser.DouyinResolveError as e:
+            raise self._map_browser_error(e)
+
     # ---------- 探测 ----------
     async def probe(self, url: str) -> VideoMeta:
         url = normalize_douyin_url(url)
         if self._browser_enabled():
             try:
-                info = await douyin_browser.resolve(url, browser_path=self._browser_path or None)
+                info = await douyin_browser.resolve(url, **self._browser_kwargs())
                 return VideoMeta(
                     platform="douyin", platform_video_id=info["id"], title=info["title"],
                     author=info.get("author"), duration_ms=info.get("duration_ms") or 0,
@@ -213,7 +301,7 @@ class DouyinAdapter:
         out_dir.mkdir(parents=True, exist_ok=True)
         if self._browser_enabled():
             try:
-                info = await douyin_browser.resolve(url, browser_path=self._browser_path or None)
+                info = await douyin_browser.resolve(url, **self._browser_kwargs())
                 target = out_dir / ((info["id"] or "douyin") + ".mp4")
                 douyin_browser.download(info["play_urls"], target, timeout=opts.timeout_sec)
                 probe = await ffprobe_json(target, self._ffprobe)

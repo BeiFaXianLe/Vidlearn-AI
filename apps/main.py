@@ -101,3 +101,10 @@ if _WEB_DIST.exists():
     @app.get("/")
     def index() -> FileResponse:
         return FileResponse(str(_WEB_DIST / "index.html"))
+
+# ---- server-side login gate (optional, enabled by VIDLEARN_AUTH_USER/PASS) ----
+try:
+    from apps.core.auth_gate import install as _install_auth_gate
+    _install_auth_gate(app)
+except Exception as _e:  # noqa: BLE001
+    print("auth gate not installed:", _e)
