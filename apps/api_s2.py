@@ -9,7 +9,7 @@ import uuid
 from fastapi import APIRouter, File, HTTPException, Request, UploadFile
 from pydantic import BaseModel
 
-from apps.adapters import resolve_adapter
+from apps.adapters import adapter_from_settings, resolve_adapter
 from apps.adapters.base import AcquireError, FetchOpts
 from apps.adapters.bilibili import BilibiliAdapter
 from apps.adapters.douyin import DouyinAdapter
@@ -120,14 +120,8 @@ async def verify_credential(body: VerifyIn, request: Request):
 async def probe(body: ProbeIn, request: Request):
     st = _state(request)
     try:
-        ad = resolve_adapter(body.source, yt_dlp=st.settings.yt_dlp_path,
-                             ffprobe=st.settings.ffprobe_path, cookie_provider=_cred(request),
-                             cookie_tmp_dir=st.settings.media.temp / "cookies",
-                             cookies_from_browser=st.settings.ytdlp_cookies_from_browser,
-                             douyin_use_browser=st.settings.douyin_use_browser,
-                             douyin_browser_path=st.settings.douyin_browser_path,
-                             douyin_profile_dir=str(_douyin_profile_dir(st)),
-                             douyin_cdp_port=st.settings.douyin_cdp_port)
+        ad = adapter_from_settings(body.source, st.settings, cookie_provider=_cred(request),
+                                   douyin_profile_dir=_douyin_profile_dir(st))
         meta = await ad.probe(body.source)
         return {"ok": True, "meta": meta.__dict__}
     except AcquireError as e:
@@ -138,14 +132,8 @@ async def probe(body: ProbeIn, request: Request):
 async def import_media(body: ImportIn, request: Request):
     st = _state(request)
     try:
-        ad = resolve_adapter(body.source, yt_dlp=st.settings.yt_dlp_path,
-                             ffprobe=st.settings.ffprobe_path, cookie_provider=_cred(request),
-                             cookie_tmp_dir=st.settings.media.temp / "cookies",
-                             cookies_from_browser=st.settings.ytdlp_cookies_from_browser,
-                             douyin_use_browser=st.settings.douyin_use_browser,
-                             douyin_browser_path=st.settings.douyin_browser_path,
-                             douyin_profile_dir=str(_douyin_profile_dir(st)),
-                             douyin_cdp_port=st.settings.douyin_cdp_port)
+        ad = adapter_from_settings(body.source, st.settings, cookie_provider=_cred(request),
+                                   douyin_profile_dir=_douyin_profile_dir(st))
         mgr = AcquisitionManager(st.settings.media.temp, st.settings.media.original, st.settings.ffmpeg_path)
         res = await mgr.acquire(ad, body.source, max_height=body.max_height,
                                 download_sections=body.download_sections)
@@ -243,7 +231,10 @@ def _bili(request: Request) -> BilibiliAdapter:
     return BilibiliAdapter(yt_dlp_path=st.settings.yt_dlp_path,
                            ffprobe=st.settings.ffprobe_path,
                            cookie_provider=_cred(request),
-                           cookie_tmp_dir=st.settings.media.temp / "cookies")
+                           cookie_tmp_dir=st.settings.media.temp / "cookies",
+                           transport=getattr(st.settings, "bili_transport", "auto"),
+                           ffmpeg=st.settings.ffmpeg_path,
+                           max_quality=getattr(st.settings, "bili_api_quality", 80))
 
 
 @router.get("/bilibili/fav/folders")
@@ -272,14 +263,8 @@ async def bili_fav_items(media_id: str, request: Request, page: int = 1, page_si
 async def transcript_tracks(source: str, request: Request):
     """获取平台字幕（B站）。返回轨道与选定结果的摘要，不含全文。"""
     st = _state(request)
-    ad = resolve_adapter(source, yt_dlp=st.settings.yt_dlp_path,
-                         ffprobe=st.settings.ffprobe_path, cookie_provider=_cred(request),
-                             cookie_tmp_dir=st.settings.media.temp / "cookies",
-                             cookies_from_browser=st.settings.ytdlp_cookies_from_browser,
-                             douyin_use_browser=st.settings.douyin_use_browser,
-                             douyin_browser_path=st.settings.douyin_browser_path,
-                             douyin_profile_dir=str(_douyin_profile_dir(st)),
-                             douyin_cdp_port=st.settings.douyin_cdp_port)
+    ad = adapter_from_settings(source, st.settings, cookie_provider=_cred(request),
+                               douyin_profile_dir=_douyin_profile_dir(st))
     if not hasattr(ad, "fetch_subtitles"):
         raise HTTPException(status_code=400, detail="该来源不支持平台字幕")
     r = await ad.fetch_subtitles(source)

@@ -69,6 +69,13 @@ class Settings(BaseSettings):
     # 从浏览器读取 Cookie 传给 yt-dlp（抖音等需要新鲜 Cookie 时用）
     # 取值如 chrome / edge / firefox / brave，留空则不用
     ytdlp_cookies_from_browser: str = ""
+    # B站获取通道：
+    #   auto  —— 先 yt-dlp，遇到风控(412 等)自动降级 API（推荐，换环境不用改配置）
+    #   ytdlp —— 只用 yt-dlp（家庭宽带推荐）
+    #   api   —— 只用 API（机房 IP 被网页端风控时推荐）
+    bili_transport: str = "auto"
+    # API 通道首选画质（qn 编码）：80=1080P, 64=720P, 32=480P, 16=360P
+    bili_api_quality: int = 80
     # 抖音：优先用浏览器解析通道（免 Cookie；需 playwright + 本机 Chrome/Edge）
     douyin_use_browser: bool = True
     douyin_browser_path: str = ""     # 空=自动探测；也可指定 chrome/edge 可执行路径
@@ -96,7 +103,8 @@ class Settings(BaseSettings):
 
     # 字幕安全阈值（S0 实测：末条不得超过视频时长 + 容差）
     subtitle_duration_tolerance_ms: int = 2000
-    subtitle_refetch_attempts: int = 3
+    # 字幕重取轮数：B站 每次返回的字幕分片随机，需要多轮取样挑最完整的
+    subtitle_refetch_attempts: int = 5
 
     # 云端 LLM（仅文本；密钥从环境变量 VIDLEARN_LLM_API_KEY 读取，不入仓库）
     llm_base_url: str = "https://api.deepseek.com/v1"

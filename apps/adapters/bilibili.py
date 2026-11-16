@@ -1,21 +1,27 @@
 """Bilibili 适配器（S2-03 匿名 / S2-04 登录 / S2-05 平台字幕）。
 
-要点（全部来自 S0 实测）：
-- 下载走 yt-dlp，参数数组调用，绝不拼 shell。
-- 登录态用 CredentialProvider 提供的 cookie（转 Netscape cookie 文件供 yt-dlp 使用）。
+结构（2026-11-16 重构）：
+    本类只做「业务门面」——探测、下载、字幕、登录校验、收藏夹。
+    真正的「怎么拿到媒体」交给可插拔的 transport：
+        ytdlp —— 抓网页 + yt-dlp（抗改版强，家庭宽带可用）
+        api   —— view/playurl + ffmpeg（机房 IP 被网页端风控时可用）
+        auto  —— 先 ytdlp，遇到风控类错误自动降级 api（默认）
+
+要点（来自 S0 实测）：
+- 下载走 yt-dlp / API，参数数组调用，绝不拼 shell。
+- 登录态用 CredentialProvider 提供的 cookie。
 - 平台字幕：每次重新请求 /x/player/v2 拿新 auth_key；时间戳强校验，超时长则重取。
-- 错误分级：need_login / format_changed / not_authorized / network ...
+- 错误分级：need_login / format_changed / blocked / not_authorized / network ...
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import re
-import tempfile
 import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from apps.adapters._util import ffprobe_json, run_cmd, sha256_file
 from apps.adapters.base import (
     AcquireError,
     ErrorCode,
@@ -23,16 +29,28 @@ from apps.adapters.base import (
     MediaResult,
     VideoMeta,
 )
+from apps.adapters.bili_api import ApiTransport
+from apps.adapters.bili_transport import should_fallback
+from apps.adapters.bili_ytdlp import YtDlpTransport
+from apps.core.logging_setup import get_logger
+
+log = get_logger("bilibili")
 
 BV_RE = re.compile(r"(BV[0-9A-Za-z]{10})")
-UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-      "(KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36")
-API_HEADERS = {"User-Agent": UA, "Referer": "https://www.bilibili.com/"}
+# 字幕/收藏等「纯 API」接口用非浏览器 UA：
+# 实测（腾讯云机房 IP）浏览器 UA 请求 view 会被换成 HTML 拦截页，导致字幕功能整体失效。
+API_UA = "curl/7.81.0"
+API_HEADERS = {"User-Agent": API_UA, "Referer": "https://www.bilibili.com/"}
 
 # 收藏夹相关接口（需登录态 Cookie）
 NAV_URL = "https://api.bilibili.com/x/web-interface/nav"
 FAV_FOLDER_URL = "https://api.bilibili.com/x/v3/fav/folder/created/list-all"
 FAV_RESOURCE_URL = "https://api.bilibili.com/x/v3/fav/resource/list"
+
+# transport 名称
+TRANSPORT_YTDLP = "ytdlp"
+TRANSPORT_API = "api"
+TRANSPORT_AUTO = "auto"
 
 
 def _safe_unlink(p: Path | None, attempts: int = 15) -> None:
@@ -54,29 +72,118 @@ class BilibiliAdapter:
 
     def __init__(self, yt_dlp_path: str = "yt-dlp", ffprobe: str = "ffprobe",
                  cookie_provider=None, tolerance_ms: int = 2000,
-                 refetch_attempts: int = 3, cookie_tmp_dir=None):
+                 refetch_attempts: int = 5, cookie_tmp_dir=None,
+                 transport: str = TRANSPORT_AUTO, ffmpeg: str = "ffmpeg",
+                 max_quality: int = 80):
         self._ytdlp = yt_dlp_path
         self._ffprobe = ffprobe
+        self._ffmpeg = ffmpeg
         self._cookies = cookie_provider  # CredentialProvider | None
         self._tol = tolerance_ms
         self._attempts = refetch_attempts
-        # Cookie 临时文件固定落在受控目录（绝不写当前工作目录），
-        # 避免凭证泄漏到项目根目录。默认放系统临时目录下的专用子目录。
+        self._transport_mode = (transport or TRANSPORT_AUTO).strip().lower()
+        self._max_quality = max_quality
+
+        # Cookie 临时文件固定落在受控目录（绝不写当前工作目录）
         if cookie_tmp_dir:
             self._cookie_dir = Path(cookie_tmp_dir)
         else:
-            # 注意：沙箱/受限环境下 tempfile.gettempdir() 与系统 TEMP 可能不可写，
-            # 甚至回落到当前工作目录（会把凭证泄漏到项目根）。统一放到项目内
-            # 被 gitignore 的 .tmp/cookies 下，确保可写且不污染仓库。
             _root = Path(__file__).resolve().parents[2]
             self._cookie_dir = _root / ".tmp" / "cookies"
         self._cookie_dir.mkdir(parents=True, exist_ok=True)
 
+        # 两条通道都预先构造：auto 模式要在运行时按需切换
+        self._ytdlp_t = YtDlpTransport(yt_dlp_path=yt_dlp_path, ffprobe=ffprobe,
+                                       cookie_provider=cookie_provider,
+                                       cookie_tmp_dir=self._cookie_dir)
+        self._api_t = ApiTransport(ffmpeg=ffmpeg, ffprobe=ffprobe,
+                                   cookie_provider=cookie_provider,
+                                   quality=max_quality)
+
+    # ---------- 通道选择 ----------
+    def _transports(self) -> list:
+        """按配置返回要尝试的通道顺序。"""
+        if self._transport_mode == TRANSPORT_API:
+            return [self._api_t]
+        if self._transport_mode == TRANSPORT_YTDLP:
+            return [self._ytdlp_t]
+        # auto：优先 yt-dlp（社区维护、更抗改版），风控时降级 API
+        return [self._ytdlp_t, self._api_t]
+
+    async def _run_with_fallback(self, action: str, url: str, *args, **kwargs):
+        """依次尝试各通道；遇到「换通道可能有用」的错误才降级。
+
+        降级链路上的失败原因会附在最终错误的 detail 里，便于前端「失败详情」定位。
+        """
+        transports = self._transports()
+        errors: list[tuple[str, AcquireError]] = []
+
+        for idx, t in enumerate(transports):
+            try:
+                return await getattr(t, action)(url, *args, **kwargs)
+            except AcquireError as e:
+                errors.append((t.name, e))
+                is_last = idx == len(transports) - 1
+                if is_last or not should_fallback(e):
+                    raise self._merge_errors(errors) if len(errors) > 1 else e
+                log.info("通道 %s %s 失败(%s)，降级到下一通道: %s",
+                         t.name, action, e.code.value, e.message[:120])
+            except Exception as e:  # noqa: BLE001
+                # 非 AcquireError 视为该通道自身故障，同样允许降级
+                wrapped = AcquireError(ErrorCode.INTERNAL,
+                                       f"{t.name} 通道异常: {str(e)[:200]}",
+                                       retryable=True)
+                errors.append((t.name, wrapped))
+                if idx == len(transports) - 1:
+                    raise self._merge_errors(errors)
+                log.warning("通道 %s %s 异常，降级: %s", t.name, action, str(e)[:160])
+
+        raise self._merge_errors(errors)
+
+    def _merge_errors(self, errors: list[tuple[str, AcquireError]]) -> AcquireError:
+        """把多通道的失败合并成一个可读错误（保留各自原始输出）。"""
+        last_name, last = errors[-1]
+        parts = [f"[{n}] {e.message}" for n, e in errors]
+        detail_parts = [f"--- {n} ---\n{e.detail}" for n, e in errors if e.detail]
+        return AcquireError(
+            last.code,
+            "所有获取通道均失败：" + "；".join(parts),
+            retryable=last.retryable,
+            detail="\n".join(detail_parts) if detail_parts else last.detail,
+        )
+
+    # ---------- 基础 ----------
+    async def can_handle(self, url: str) -> bool:
+        return "bilibili.com" in url or bool(BV_RE.search(url))
+
+    def _cookie_header(self) -> str | None:
+        if not self._cookies:
+            return None
+        try:
+            c = self._cookies.get("bilibili")
+        except Exception:
+            return None
+        if not c:
+            return None
+        return "; ".join(f"{k}={v}" for k, v in c.items())
+
     def _new_cookie_file(self) -> Path:
-        """生成本次调用专用的 cookie 文件路径（唯一名）。"""
         import uuid
         self._cookie_dir.mkdir(parents=True, exist_ok=True)
         return self._cookie_dir / f"cookie_{uuid.uuid4().hex[:12]}.txt"
+
+    def _write_cookie_file(self, path: Path) -> bool:
+        ck = self._cookie_header()
+        if not ck:
+            return False
+        lines = ["# Netscape HTTP Cookie File"]
+        for kv in ck.split("; "):
+            if "=" not in kv:
+                continue
+            k, v = kv.split("=", 1)
+            lines.append("\t".join([".bilibili.com", "TRUE", "/", "FALSE", "0", k, v]))
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return True
 
     @staticmethod
     def purge_stale_cookie_files(cookie_dir, older_than_sec: int = 3600) -> int:
@@ -96,129 +203,12 @@ class BilibiliAdapter:
                 pass
         return n
 
-    # ---------- 基础 ----------
-    async def can_handle(self, url: str) -> bool:
-        return "bilibili.com" in url or bool(BV_RE.search(url))
-
-    def _cookie_header(self) -> str | None:
-        if not self._cookies:
-            return None
-        c = self._cookies.get("bilibili")
-        if not c:
-            return None
-        return "; ".join(f"{k}={v}" for k, v in c.items())
-
-    def _write_cookie_file(self, path: Path) -> bool:
-        ck = self._cookie_header()
-        if not ck:
-            return False
-        lines = ["# Netscape HTTP Cookie File"]
-        for kv in ck.split("; "):
-            if "=" not in kv:
-                continue
-            k, v = kv.split("=", 1)
-            lines.append("\t".join([".bilibili.com", "TRUE", "/", "FALSE", "0", k, v]))
-        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        return True
-
-    # ---------- 探测 ----------
+    # ---------- 探测 / 下载（委托给 transport） ----------
     async def probe(self, url: str) -> VideoMeta:
-        args = [self._ytdlp, "--simulate", "--dump-single-json", "--no-warnings", "--no-playlist"]
-        tmp_cookie = None
-        ck = self._cookie_header()
-        if ck:
-            tmp_cookie = self._new_cookie_file()
-            self._write_cookie_file(tmp_cookie)
-            args += ["--cookies", str(tmp_cookie)]
-        args.append(url)
-        try:
-            rc, out, err = await run_cmd(args, timeout=120)
-        finally:
-            _safe_unlink(tmp_cookie)
-        if rc != 0:
-            raise self._classify(err, out)
-        try:
-            d = json.loads(out)
-        except json.JSONDecodeError:
-            raise AcquireError(ErrorCode.FORMAT_CHANGED, "yt-dlp 输出非 JSON", retryable=True)
-        fmts = d.get("formats") or []
-        heights = sorted({f.get("height") for f in fmts if f.get("height")}, reverse=True)
-        return VideoMeta(
-            platform="bilibili",
-            platform_video_id=d.get("id") or "",
-            title=d.get("title") or "",
-            author=d.get("uploader"),
-            duration_ms=int((d.get("duration") or 0) * 1000),
-            cover_url=d.get("thumbnail"),
-            available_heights=heights,
-            has_subtitle_tracks=bool(d.get("subtitles") or d.get("automatic_captions")),
-            source_url=d.get("webpage_url") or url,
-            extra={"extractor": d.get("extractor")},
-        )
+        return await self._run_with_fallback("probe", url)
 
-    # ---------- 下载 ----------
     async def fetch_media(self, url: str, opts: FetchOpts) -> MediaResult:
-        out_dir = Path(opts.out_dir or ".")
-        out_dir.mkdir(parents=True, exist_ok=True)
-        outtmpl = str(out_dir / "%(id)s.%(ext)s")
-
-        args = [self._ytdlp, "--no-warnings", "--no-playlist",
-                "--merge-output-format", "mp4", "-o", outtmpl,
-                "--continue",              # 断点续传：复用 .part，重试不再从 0 开始
-                "--socket-timeout", "20",  # 空闲连接 20s 自动重连，避免假死
-                "--retries", "10",
-                "--fragment-retries", "10",
-                "--concurrent-fragments", "4"]  # 多连接：更快，单连接假死不致命
-        if opts.download_sections:
-            args += ["--download-sections", opts.download_sections]
-        # 格式选择
-        if opts.audio_only:
-            args += ["-f", "bestaudio/best"]
-        else:
-            # 明确优先 H.264(avc1)，避开 av01/hevc（浏览器兼容差）；
-            # 依次回退：avc1+ba → 任意 bv*+ba → best
-            h = f"[height<={opts.max_height}]" if opts.max_height else ""
-            args += ["-f",
-                     f"bv*{h}[vcodec^=avc1]+ba/bv*{h}+ba/bv*+ba/best"]
-        tmp_cookie = None
-        if self._cookie_header():
-            tmp_cookie = self._new_cookie_file()
-            self._write_cookie_file(tmp_cookie)
-            args += ["--cookies", str(tmp_cookie)]
-        args.append(url)
-        try:
-            rc, out, err = await run_cmd(args, timeout=opts.timeout_sec)
-        finally:
-            _safe_unlink(tmp_cookie)
-        if rc != 0:
-            raise self._classify(err, out)
-
-        # 找到产物
-        files = sorted(out_dir.glob("*"), key=lambda p: p.stat().st_mtime, reverse=True)
-        media = [f for f in files if f.is_file() and f.suffix.lower() in
-                 (".mp4", ".mkv", ".webm", ".m4a", ".mp3", ".aac")]
-        if not media:
-            raise AcquireError(ErrorCode.MEDIA_INVALID, "下载完成但未找到媒体文件")
-        target = media[0]
-
-        info = await ffprobe_json(target, self._ffprobe)
-        if info is None:
-            raise AcquireError(ErrorCode.MEDIA_INVALID, "下载产物 FFprobe 无法解析")
-        fmt = info.get("format") or {}
-        streams = info.get("streams") or []
-        v = [s for s in streams if s.get("codec_type") == "video"]
-        a = [s for s in streams if s.get("codec_type") == "audio"]
-        return MediaResult(
-            file_path=target,
-            container=fmt.get("format_name") or "unknown",
-            sha256=sha256_file(target),
-            declared_duration_ms=int(float(fmt.get("duration") or 0) * 1000),
-            width=v[0].get("width") if v else None,
-            height=v[0].get("height") if v else None,
-            vcodec=v[0].get("codec_name") if v else None,
-            acodec=a[0].get("codec_name") if a else None,
-            has_audio=bool(a),
-        )
+        return await self._run_with_fallback("fetch_media", url, opts)
 
     # ---------- 平台字幕（S2-05） ----------
     async def fetch_subtitles(self, url: str) -> dict:
@@ -226,6 +216,11 @@ class BilibiliAdapter:
 
         返回 {"tracks": [...], "chosen": {lang, source, cues:[{start_ms,end_ms,text}], duration_ms}}
         全部失败返回 {"tracks": [], "chosen": None, "reason": ...}
+
+        实测（2026-11-16）：B站 每次 player/v2 返回的 auth_key 会命中**不同的字幕分片**
+        （同一视频可能拿到 0~597s 的完整版，也可能拿到 33~3275s 越界的污染版，
+        或只有 0~179s 的片段）。因此这里不是「拿到就用」，而是多轮取样后
+        **在候选中挑覆盖最完整的**，避免一次随机命中片段就误判为失败。
         """
         bvid = BV_RE.search(url).group(1) if BV_RE.search(url) else None
         if not bvid:
@@ -241,20 +236,34 @@ class BilibiliAdapter:
         duration_ms = int(float(data.get("duration") or 0) * 1000)
 
         tracks: list[dict] = []
-        for _ in range(self._attempts):
+        best: dict | None = None
+        rounds = max(1, self._attempts)
+        for _ in range(rounds):
             p = await self._api_get(
                 f"https://api.bilibili.com/x/player/v2?aid={aid}&cid={cid}", cookie)
             subs = (((p or {}).get("data") or {}).get("subtitle") or {}).get("subtitles") or []
             if not subs:
-                break
+                # 实测：player/v2 会间歇性返回空轨道（CDN 缓存/风控抖动），
+                # 此时不能 break —— 继续下一轮取样，否则 5 次机会只剩 1 次。
+                continue
             tracks = subs
             picked = await self._pick_valid_cue(subs, duration_ms, cookie)
             if picked:
                 picked["duration_ms"] = duration_ms
-                return {"tracks": tracks, "chosen": picked}
+                # 完整覆盖（≥95%）即可直接返回，省掉后续请求
+                if (picked.get("coverage_ratio") or 0) >= 0.95:
+                    return {"tracks": tracks, "chosen": picked}
+                # 否则记为候选，继续找更完整的
+                if best is None or (picked.get("coverage_ratio") or 0) > (best.get("coverage_ratio") or 0):
+                    best = picked
+            # 短间隔：连续快速请求容易被 CDN 缓存命中同一分片，稍等能提高取样多样性
+            await asyncio.sleep(0.25)
+        if best:
+            best["duration_ms"] = duration_ms
+            return {"tracks": tracks, "chosen": best}
         # 全部失败
         return {"tracks": tracks, "chosen": None,
-                "reason": "字幕时间戳校验未通过或 auth_key 失效"}
+                "reason": "字幕时间戳校验未通过或 auth_key 失效（多次取样均为越界/残缺分片）"}
 
     async def _pick_valid_cue(self, subs: list[dict], duration_ms: int, cookie,
                               title: str | None = None) -> dict | None:
@@ -294,6 +303,10 @@ class BilibiliAdapter:
         try:
             req = urllib.request.Request(url, headers=headers)
             raw = urllib.request.urlopen(req, timeout=20).read().decode("utf-8", "ignore")
+            # 风控会把 JSON 换成 HTML 拦截页；直接当失败返回，避免 json 解析出莫名异常
+            if raw.lstrip().startswith("<"):
+                log.warning("B站 API 返回拦截页面（疑似 IP 风控）: %s", url[:120])
+                return None
             return json.loads(raw) if raw.strip() else None
         except Exception:
             return None
@@ -382,24 +395,6 @@ class BilibiliAdapter:
             "items": items,
         }
 
-    # ---------- 错误分类（S2-09） ----------
+    # ---------- 错误分类（保留给外部/测试使用） ----------
     def _classify(self, err: str, out: str) -> AcquireError:
-        e = (err or "") + (out or "")
-        low = e.lower()
-        if "requested format is not available" in low and "premium" in low:
-            return AcquireError(ErrorCode.NOT_AUTHORIZED, "该清晰度需要会员（可尝试登录态或降低清晰度）")
-        if "1080p" in low and "premium" in low:
-            return AcquireError(ErrorCode.NOT_AUTHORIZED, "1080P 需会员")
-        if "login" in low or "cookie" in low or "大会员" in e:
-            return AcquireError(ErrorCode.NEED_LOGIN, "需要登录态")
-        if "unsupported url" in low:
-            return AcquireError(ErrorCode.UNSUPPORTED_URL, "不支持的 URL")
-        if (err or "").strip().lower() == "timeout":
-            # run_cmd 到点 kill() 的专用标记：并非网络故障，走可续传的超时分支
-            return AcquireError(ErrorCode.TIMEOUT, "下载超时（已保留断点，可续传重试）",
-                                retryable=True)
-        if "timed out" in low or "timeout" in low or "connection" in low:
-            return AcquireError(ErrorCode.NETWORK, "网络错误", retryable=True)
-        if "unable to" in low and "extract" in low:
-            return AcquireError(ErrorCode.FORMAT_CHANGED, "解析失败（平台结构可能变化）", retryable=True)
-        return AcquireError(ErrorCode.INTERNAL, (err or "未知错误")[:300])
+        return self._ytdlp_t._classify(err, out)

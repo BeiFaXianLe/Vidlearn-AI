@@ -290,6 +290,35 @@ button,input,textarea,select{font:inherit}button{cursor:pointer;border:0;backgro
 .task-row .rstate{width:74px;text-align:right;flex:none;font-size:11.5px;font-weight:700;color:var(--blue)}
 .task-row.done .rstate{color:var(--green)} .task-row.failed .rstate{color:#c33} .task-row.paused .rstate{color:#8a94a6}
 .task-empty{padding:64px 20px;text-align:center;color:var(--muted);font-size:13px}
+
+/* ===== 失败原因（任务行内联 + 详情弹窗） ===== */
+.rerr{display:flex;align-items:center;gap:7px;margin-top:6px;min-width:0}
+.rerr-ico{width:15px;height:15px;border-radius:50%;background:#ffe1e1;color:#c33;
+  font-size:10px;font-weight:800;display:grid;place-items:center;flex:none;line-height:1}
+.rerr-text{font-size:11.5px;color:#b23b3b;white-space:nowrap;overflow:hidden;
+  text-overflow:ellipsis;min-width:0;flex:1}
+.rerr-more{flex:none;font-size:11px;color:var(--blue);background:none;border:0;
+  padding:0;text-decoration:underline;text-underline-offset:2px;cursor:pointer}
+.rerr-more:hover{color:#3f55d8}
+
+.fdm{width:min(620px,96%);max-height:88vh;overflow:auto}
+.fdm-head{display:flex;align-items:flex-start;justify-content:space-between;margin-bottom:10px}
+.fdm-head h2{margin:2px 0 0;font-size:18px}
+.fdm-name{font-size:13.5px;font-weight:700;color:#2f3b52;padding:9px 12px;background:#f6f8fc;
+  border-radius:9px;margin-bottom:12px;word-break:break-all}
+.fdm-rows{border:1px solid var(--line);border-radius:10px;overflow:hidden;margin-bottom:12px}
+.fdm-row{display:flex;gap:12px;padding:9px 12px;border-bottom:1px solid #f2f4f8;font-size:12.5px}
+.fdm-row:last-child{border-bottom:0}
+.fdm-k{flex:none;width:72px;color:var(--muted)}
+.fdm-v{flex:1;min-width:0;color:#2f3b52;word-break:break-word}
+.fdm-v.mono{font-family:ui-monospace,monospace;color:#c33;font-weight:700}
+.fdm-hint{background:#fff8e9;border:1px solid #f6e8c7;border-radius:10px;padding:11px 13px;margin-bottom:12px}
+.fdm-hint b{font-size:12px;color:#9a6a20}
+.fdm-hint p{margin:5px 0 0;font-size:12.5px;color:#7d5a1c;line-height:1.7}
+.fdm-sub{font-size:11.5px;font-weight:700;color:#8791a5;margin-bottom:6px}
+.fdm-detail{margin:0;padding:11px 13px;background:#0f1729;color:#cdd7e8;border-radius:10px;
+  font:11.5px/1.65 ui-monospace,Consolas,monospace;white-space:pre-wrap;word-break:break-word;
+  max-height:230px;overflow:auto}
 @media(max-width:900px){.tstat-row{grid-template-columns:repeat(2,1fr)}.task-row{flex-wrap:wrap}.task-row .rprog{width:100%}}
 
 /* ===== 导入页 Cookie 管理 ===== */

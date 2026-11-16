@@ -6,11 +6,12 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
-from apps.adapters import resolve_adapter
+from apps.adapters import adapter_from_settings, resolve_adapter
 from apps.adapters.base import AcquireError
 from apps.core.acquire import AcquisitionManager
 from apps.core.integrity import check_media
 from apps.core.intake import CaptionIntake, MediaIntake
+from apps.core.logging_setup import get_logger
 from apps.storage import (
     MediaAssetRepo,
     SegmentRepo,
@@ -19,6 +20,7 @@ from apps.storage import (
 )
 
 router = APIRouter(prefix="/api", tags=["s3"])
+log = get_logger("intake")
 
 
 def _db(request: Request):
@@ -134,6 +136,11 @@ def _set_job(app, job_id, *, stage=None, progress=None, status=None,
                           result=result, error=error, title=title, video_id=video_id)
 
 
+def _fail(app, job_id, error: dict, *, stage: str = "失败") -> None:
+    """统一失败出口：结构化错误 + 日志（含堆栈由调用方另行记录）。"""
+    app.state.jobs.fail(job_id, error, stage=stage)
+
+
 class TaskCancelled(Exception):
     pass
 
@@ -184,12 +191,8 @@ async def _run_intake(app, job_id: str, body: IntakeIn):
     try:
         await _checkpoint(app, job_id)
         _set_job(app, job_id, stage="解析链接/文件", progress=8)
-        ad = resolve_adapter(body.source, yt_dlp=st.settings.yt_dlp_path,
-                             ffprobe=st.settings.ffprobe_path, cookie_provider=cred,
-                             cookie_tmp_dir=st.settings.media.temp / "cookies",
-                             cookies_from_browser=st.settings.ytdlp_cookies_from_browser,
-                             douyin_use_browser=st.settings.douyin_use_browser,
-                             douyin_browser_path=st.settings.douyin_browser_path)
+        ad = adapter_from_settings(body.source, st.settings, cookie_provider=cred,
+                                   cookie_tmp_dir=st.settings.media.temp / "cookies")
         meta = await ad.probe(body.source)
         with st.db_lock:
             video = MediaIntake(vrepo, arepo).register_video(meta)
@@ -300,11 +303,17 @@ async def _run_intake(app, job_id: str, body: IntakeIn):
     except TaskCancelled:
         _set_job(app, job_id, status="cancelled", stage="已取消")
     except AcquireError as e:
-        _set_job(app, job_id, status="error", stage="失败",
-                 error={"code": e.code.value, "message": e.message})
+        _fail(app, job_id, e.to_error())
     except Exception as e:  # noqa: BLE001
-        _set_job(app, job_id, status="error", stage="失败",
-                 error={"code": "internal", "message": str(e)[:300]})
+        # 未知异常：必须落堆栈到日志，否则「看不到失败原因」无法排查
+        from apps.adapters._util import tail
+        log.exception("导入任务异常 id=%s source=%s", job_id, (body.source or "")[:200])
+        _fail(app, job_id, {
+            "code": "internal",
+            "message": f"{type(e).__name__}: {str(e)[:300]}",
+            "detail": tail(str(e), 1200),
+            "retryable": True,
+        })
 
 
 @router.post("/videos/{video_id}/reimport")

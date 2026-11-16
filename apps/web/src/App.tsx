@@ -1963,6 +1963,7 @@ function TasksPage({ tasks, loadTasks, onOpenVideo, show }: {
 }) {
   const [filter, setFilter] = useState<"all" | "active" | "done" | "failed">("all");
   const [sel, setSel] = useState<string[]>([]);
+  const [failDetail, setFailDetail] = useState<any | null>(null);
   const isDone = (t: any) => t.status === "done";
   const isFailed = (t: any) => t.status === "error" || t.status === "failed";
   const isCancelled = (t: any) => t.status === "cancelled" || t.control === "cancelled";
@@ -2039,6 +2040,14 @@ function TasksPage({ tasks, loadTasks, onOpenVideo, show }: {
     if (isPaused(t)) return { state: "暂停", cls: "paused", pct: t.progress || 0 };
     if (t.status === "queued") return { state: "排队", cls: "", pct: 0 };
     return { state: `${t.progress || 0}%`, cls: "", pct: t.progress || 0 };
+  }
+  /** 失败原因摘要：一行可读文本，优先取分类标题 + 具体信息。 */
+  function reasonOf(t: any): string {
+    const e = t.error || {};
+    const msg = (e.message || "").trim();
+    const title = (e.title || "").trim();
+    if (title && msg && title !== msg) return `${title}：${msg}`;
+    return title || msg || "任务失败（未记录原因，请查看服务日志）";
   }
   function iconOf(t: any): [string, string] {
     if (isDone(t)) return ["ok", "✓"];
@@ -2119,6 +2128,13 @@ function TasksPage({ tasks, loadTasks, onOpenVideo, show }: {
                     <span>{t.payload?.source || t.source_url || "本地 / 批量导入"}</span>
                     <span>{t.stage || (t.status === "queued" ? "排队等待" : t.status)}</span>
                   </div>
+                  {isFailed(t) && (
+                    <div className="rerr" title={reasonOf(t)}>
+                      <span className="rerr-ico">!</span>
+                      <span className="rerr-text">{reasonOf(t)}</span>
+                      <button className="rerr-more" onClick={() => setFailDetail(t)}>失败详情</button>
+                    </div>
+                  )}
                 </div>
                 <div className="rprog">
                   <div className="rbar"><i style={{ width: `${st.pct}%` }} /></div>
@@ -2146,6 +2162,86 @@ function TasksPage({ tasks, loadTasks, onOpenVideo, show }: {
             );
           })
         )}
+      </div>
+
+      {failDetail && (
+        <FailDetailModal task={failDetail} onClose={() => setFailDetail(null)} show={show} />
+      )}
+    </div>
+  );
+}
+
+/** 失败详情：把「哪一步失败 / 错误码 / 原因 / 处理建议 / 原始输出」摊开，并支持一键复制诊断信息。 */
+function FailDetailModal({ task, onClose, show }: {
+  task: any;
+  onClose: () => void;
+  show: (m: string) => void;
+}) {
+  const e = task.error || {};
+  const name = task.title || task.result?.video?.title || task.payload?.source || "导入任务";
+  const rows: [string, string][] = [
+    ["失败阶段", e.stage || task.stage || "—"],
+    ["错误码", e.code || "—"],
+    ["原因", e.message || "—"],
+    ["发生时间", e.at ? new Date(e.at).toLocaleString() : "—"],
+  ];
+
+  function copyAll() {
+    const lines = [
+      `任务：${name}`,
+      `来源：${task.payload?.source || task.source_url || "—"}`,
+      `任务ID：${task.id}`,
+      ...rows.map(([k, v]) => `${k}：${v}`),
+      `处理建议：${e.hint || "—"}`,
+      e.detail ? `原始输出：\n${e.detail}` : "",
+    ].filter(Boolean);
+    const text = lines.join("\n");
+    navigator.clipboard?.writeText(text).then(
+      () => show("诊断信息已复制"),
+      () => show("复制失败，请手动选中文本复制")
+    );
+  }
+
+  return (
+    <div className="modalback" onClick={(ev) => ev.target === ev.currentTarget && onClose()}>
+      <div className="modal fdm">
+        <div className="fdm-head">
+          <div>
+            <div className="eyebrow">FAILURE DETAIL</div>
+            <h2>失败详情</h2>
+          </div>
+          <button className="im-x" onClick={onClose} aria-label="关闭">×</button>
+        </div>
+
+        <div className="fdm-name" title={name}>{name}</div>
+
+        <div className="fdm-rows">
+          {rows.map(([k, v]) => (
+            <div key={k} className="fdm-row">
+              <span className="fdm-k">{k}</span>
+              <span className={"fdm-v" + (k === "错误码" ? " mono" : "")}>{v}</span>
+            </div>
+          ))}
+        </div>
+
+        {e.hint && (
+          <div className="fdm-hint">
+            <b>处理建议</b>
+            <p>{e.hint}</p>
+          </div>
+        )}
+
+        {e.detail && (
+          <>
+            <div className="fdm-sub">原始输出（已脱敏）</div>
+            <pre className="fdm-detail">{e.detail}</pre>
+          </>
+        )}
+
+        <div className="modalfoot" style={{ marginTop: 14 }}>
+          <button className="btn" onClick={copyAll}>复制诊断信息</button>
+          <button className="btn primary" onClick={onClose}>知道了</button>
+        </div>
       </div>
     </div>
   );
