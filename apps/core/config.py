@@ -50,9 +50,21 @@ class MediaDirs(BaseModel):
 
 
 class Settings(BaseSettings):
+    """应用配置。
+
+    加载顺序（后者覆盖前者，均为可选）：
+        1. .env         —— 团队共享的默认值（可进版本库的模板见 .env.example）
+        2. .env.local   —— 本机/本服务器专属差异（已在 .gitignore，绝不提交）
+        3. 环境变量      —— 最高优先级（systemd Environment / shell export）
+
+    这样本机与服务器只需各自维护一份很小的 .env.local，
+    公共配置只写一遍，避免两边 .env 长期漂移。
+    """
+
     model_config = SettingsConfigDict(
         env_prefix="VIDLEARN_",
-        env_file=".env",
+        env_file=(".env", ".env.local"),
+        env_file_encoding="utf-8",
         extra="ignore",
     )
 
