@@ -51,11 +51,20 @@ class JobStore:
                 except (ValueError, KeyError, IndexError):
                     continue
                 if job.get("status") == "running":
+                    # 先记住中断前所在阶段，再改写展示用 stage（否则失败阶段会被覆盖成「已中断」）
+                    prev_stage = job.get("stage")
                     job["status"] = "error"
                     job["stage"] = "已中断"
                     job["control"] = "running"
-                    job["error"] = {"code": "interrupted",
-                                    "message": "服务重启导致任务中断，可点击重试"}
+                    job["error"] = {
+                        "code": "interrupted",
+                        "title": "服务重启导致任务中断",
+                        "message": "服务重启导致任务中断，可点击重试",
+                        "hint": "点「重试」会用原参数重新执行；已下载的部分会断点续传。",
+                        "stage": prev_stage,
+                        "retryable": True,
+                        "at": _now(),
+                    }
                     job["updated_at"] = _now()
                 self._jobs[job["id"]] = job
             for job in self._jobs.values():
@@ -72,6 +81,44 @@ class JobStore:
             self._jobs[job_id] = job
             self._persist(job)
         return job_id
+
+    def fail(self, job_id: str, error: dict, *, stage: str = "失败") -> None:
+        """统一写入失败态。
+
+        error 约定字段（只增不改，旧前端仍只读 message）：
+            code / title / message / hint / detail / stage / retryable / at
+
+        - 自动补 `stage`（失败发生时所在阶段），方便定位是哪一步挂的；
+        - 自动补 `at`（时间戳）与 `retryable` 默认值；
+        - 同时把原因写日志，保证即使前端没看到，日志里也能查。
+        """
+        with self._lock:
+            j = self._jobs.get(job_id)
+            if j is None:
+                return
+            err = dict(error or {})
+            err.setdefault("stage", j.get("stage"))
+            err.setdefault("retryable", True)
+            err.setdefault("at", _now())
+            if not err.get("title"):
+                from apps.adapters.base import error_meta
+                err["title"] = error_meta(err.get("code")).get("title")
+            if not err.get("hint"):
+                from apps.adapters.base import error_meta
+                err["hint"] = error_meta(err.get("code")).get("hint")
+            j["status"] = "error"
+            j["stage"] = stage
+            j["error"] = err
+            j["updated_at"] = _now()
+            self._persist(j)
+        try:
+            from apps.core.logging_setup import get_logger
+            get_logger("jobs").warning(
+                "任务失败 id=%s stage=%s code=%s msg=%s detail=%s",
+                job_id, err.get("stage"), err.get("code"), err.get("message"),
+                (err.get("detail") or "")[:600])
+        except Exception:      # 日志失败不影响任务状态
+            pass
 
     def control(self, job_id: str, action: str) -> dict | None:
         """action: pause | resume | cancel"""

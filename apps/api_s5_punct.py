@@ -76,5 +76,11 @@ async def _run_punctuate(st, job_id: str, video_id: str, caption_id: str, cues: 
             "sample": res["cues"][:2] if res["cues"] else [],
         })
     except Exception as e:  # noqa: BLE001
-        st.jobs.update(job_id, status="error", stage="失败",
-                       error={"code": "punctuation_failed", "message": str(e)[:300]})
+        from apps.adapters._util import tail
+        log.exception("标点恢复任务异常 id=%s video=%s", job_id, video_id)
+        st.jobs.fail(job_id, {
+            "code": "punctuation_failed",
+            "message": f"{type(e).__name__}: {str(e)[:300]}",
+            "detail": tail(str(e), 1200),
+            "retryable": True,
+        })

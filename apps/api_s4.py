@@ -97,8 +97,14 @@ async def _run_asr(st, job_id: str, body: AsrIn, media: Path, asset_id: str | No
             "first": result.cues[:3] if result.cues else [],
         })
     except Exception as e:  # noqa: BLE001
-        st.jobs.update(job_id, status="error", stage="失败",
-                       error={"code": "asr_failed", "message": str(e)[:300]})
+        from apps.adapters._util import tail
+        log.exception("ASR 任务异常 id=%s video=%s", job_id, body.video_id)
+        st.jobs.fail(job_id, {
+            "code": "asr_failed",
+            "message": f"{type(e).__name__}: {str(e)[:300]}",
+            "detail": tail(str(e), 1200),
+            "retryable": True,
+        })
 
 
 @router.get("/asr/status")

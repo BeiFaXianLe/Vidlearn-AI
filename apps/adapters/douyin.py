@@ -13,7 +13,7 @@ import time
 import urllib.parse
 from pathlib import Path
 
-from apps.adapters._util import ffprobe_json, run_cmd, sha256_file
+from apps.adapters._util import ffprobe_json, run_cmd, sha256_file, tail
 from apps.adapters.base import AcquireError, ErrorCode, FetchOpts, MediaResult, VideoMeta
 from apps.core import douyin_browser
 
@@ -114,23 +114,30 @@ class DouyinAdapter:
 
     def _classify(self, err: str, out: str) -> AcquireError:
         t = ((err or "") + (out or "")).lower()
+        # 原始输出（脱敏 + 截尾）随错误上报，前端「失败详情」可查
+        raw = tail(err or out)
         if any(k in t for k in ("fresh cookies", "login", "cookie", "passport", "登录")):
             return AcquireError(
                 ErrorCode.NEED_LOGIN,
                 "抖音需要新鲜 Cookie：请在导入页粘贴浏览器 Cookie（含 ttwid、msToken 等），"
                 "或在 .env 设置 VIDLEARN_YTDLP_COOKIES_FROM_BROWSER=chrome/edge/firefox 后重试",
-                retryable=False)
+                retryable=False, detail=raw)
         if any(k in t for k in ("verify", "captcha", "risk", "拒绝", "forbidden", "403")):
-            return AcquireError(ErrorCode.BLOCKED, "抖音风控/需要验证：请稍后重试或更换网络", retryable=True)
+            return AcquireError(ErrorCode.BLOCKED, "抖音风控/需要验证：请稍后重试或更换网络",
+                                retryable=True, detail=raw)
         if any(k in t for k in ("not available", "removed", "deleted", "已删除", "404", "no video")):
-            return AcquireError(ErrorCode.NOT_AUTHORIZED, "视频不存在或不可访问", retryable=False)
+            return AcquireError(ErrorCode.NOT_AUTHORIZED, "视频不存在或不可访问",
+                                retryable=False, detail=raw)
         if (err or "").strip().lower() == "timeout":
-            return AcquireError(ErrorCode.TIMEOUT, "下载超时（已保留断点，可续传重试）", retryable=True)
+            return AcquireError(ErrorCode.TIMEOUT, "下载超时（已保留断点，可续传重试）",
+                                retryable=True, detail=raw)
         if any(k in t for k in ("timed out", "timeout", "connection", "network", "temporary failure", "getaddrinfo")):
-            return AcquireError(ErrorCode.NETWORK, "网络错误，请稍后重试", retryable=True)
+            return AcquireError(ErrorCode.NETWORK, "网络错误，请稍后重试", retryable=True, detail=raw)
         if "unsupported url" in t or "no suitable" in t:
-            return AcquireError(ErrorCode.UNSUPPORTED_URL, "无法识别的抖音链接", retryable=False)
-        return AcquireError(ErrorCode.INTERNAL, (err or out or "yt-dlp 失败")[:200], retryable=True)
+            return AcquireError(ErrorCode.UNSUPPORTED_URL, "无法识别的抖音链接",
+                                retryable=False, detail=raw)
+        return AcquireError(ErrorCode.INTERNAL, (err or out or "yt-dlp 失败")[:200],
+                            retryable=True, detail=raw)
 
     async def verify_login(self) -> dict:
         """抖音 Cookie 检查。

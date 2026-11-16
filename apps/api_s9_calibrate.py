@@ -205,7 +205,9 @@ async def _run_calibrate(app, job_id: str, payload: dict) -> None:
             if not cap:
                 cap = CaptionIntake(vrepo, crepo, srepo).choose_primary(video_id)
             if not cap:
-                st.jobs.update(job_id, status="error", stage="失败", error={"message": "无字幕轨"})
+                st.jobs.fail(job_id, {"code": "no_caption", "message": "无字幕轨",
+                                      "hint": "该视频还没有任何字幕轨，请先运行 ASR 或导入字幕后再校准。",
+                                      "retryable": False})
                 return
             cues = srepo.for_video(video_id, cap["id"])
             terms = GlossaryRepo(db).resolved_terms(video_id)
@@ -253,8 +255,14 @@ async def _run_calibrate(app, job_id: str, payload: dict) -> None:
             "dropped_llm": res.dropped_llm,
         })
     except Exception as e:  # noqa: BLE001
-        log.warning("校准失败: %s", str(e)[:200])
-        st.jobs.update(job_id, status="error", stage="失败", error={"message": str(e)[:300]})
+        from apps.adapters._util import tail
+        log.exception("校准任务异常 id=%s video=%s", job_id, video_id)
+        st.jobs.fail(job_id, {
+            "code": "calibrate_failed",
+            "message": f"{type(e).__name__}: {str(e)[:300]}",
+            "detail": tail(str(e), 1200),
+            "retryable": True,
+        })
 
 
 # ---------------- 手动名词替换（全局替换到本视频字幕） ----------------

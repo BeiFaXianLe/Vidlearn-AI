@@ -51,6 +51,27 @@ async def run_cmd(args: list[str], timeout: int = 600, cwd: str | None = None) -
     return proc.returncode, out.decode("utf-8", "ignore"), err.decode("utf-8", "ignore")
 
 
+def tail(text: str | None, limit: int = 1200) -> str | None:
+    """取多行输出的尾段（排障用）。
+
+    子进程报错的关键信息几乎总在末尾几行（yt-dlp 的 ERROR/原因），
+    这里只保留最后 limit 个字符，并做统一脱敏，避免凭证外泄。
+    """
+    if not text:
+        return None
+    t = str(text).strip()
+    if not t:
+        return None
+    if len(t) > limit:
+        t = "…" + t[-limit:]
+    try:
+        from apps.core.credentials import redact
+        t = redact(t)
+    except Exception:      # 脱敏失败也不能阻断错误上报
+        pass
+    return t
+
+
 def sha256_file(path: Path, chunk: int = 1 << 20) -> str:
     h = hashlib.sha256()
     with open(path, "rb") as f:

@@ -136,8 +136,9 @@ class AcquisitionManager:
                 return res
             except AcquireError as e:
                 last = e
-                log.warning("获取失败 attempt=%d/%d code=%s msg=%s",
-                            attempt + 1, retries + 1, e.code.value, e.message)
+                log.warning("获取失败 attempt=%d/%d code=%s msg=%s detail=%s",
+                            attempt + 1, retries + 1, e.code.value, e.message,
+                            (e.detail or "")[:400])
                 if not e.retryable:
                     break
         # 全部失败：保留 work 目录中的 .part，后续重试可续传
