@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, askQa, fmtSize, fmtTime, mergeCues, type Video, type MediaAsset, type Segment, type Collection } from "./api";
+import { mergeDyPage } from "./douyinFavPaging";
 import SettingsPage from "./SettingsPage";
 
 function platLabel(p?: string): string {
@@ -1511,23 +1512,11 @@ function ImportModal({ onClose, onDone, show }: { onClose: () => void; onDone: (
     try {
       const r = await api.douyinFavItems(String(f.id), cursor);
       if (!r.ok) throw new Error(r.error?.message || "读取失败");
-      // 「加载更多」是分页追加：按 aweme_id 去重，抖音重复返回同一屏也不会重复入列。
-      const base = cursor === 0 ? [] : dyItems;
-      const seen = new Set(base.map((x: any) => x.aweme_id));
-      const merged = [...base];
-      let added = 0;
-      for (const it of (Array.isArray(r.items) ? r.items : [])) {
-        if (it && it.aweme_id && !seen.has(it.aweme_id)) {
-          seen.add(it.aweme_id);
-          merged.push(it);
-          added += 1;
-        }
-      }
-      setDyItems(merged);
-      // cursor 是后端的不透明页码游标，原样前进一页即可。
-      setDyCursor(typeof r.cursor === "number" && r.cursor > cursor ? r.cursor : cursor + 1);
-      // 空页或没有任何新增条目时收口，避免「加载更多」原地打转。
-      setDyHasMore(!!r.has_more && added > 0);
+      // 「加载更多」是分页追加：按 aweme_id 去重，空页/无新条目时收口（逻辑见 douyinFavPaging.ts）
+      const next = mergeDyPage({ items: dyItems, cursor: dyCursor, hasMore: dyHasMore }, r, cursor);
+      setDyItems(next.items);
+      setDyCursor(next.cursor);
+      setDyHasMore(next.hasMore);
     } catch (e: any) {
       show("读取抖音收藏夹内容失败: " + e.message);
     } finally {

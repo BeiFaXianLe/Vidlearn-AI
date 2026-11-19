@@ -2,7 +2,9 @@
 
 不依赖真实浏览器/网络：解析函数、适配器错误映射、接口层都用 mock。
 """
+import json
 import sys
+import types
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -182,8 +184,11 @@ async def test_fetch_collect_videos_empty_page_no_spin(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_fetch_collect_videos_trusts_payload_has_more(monkeypatch):
-    """只截到本页、本页自报 has_more=True 时，仍允许前端继续翻页。"""
+async def test_fetch_collect_videos_requires_confirmed_next_page(monkeypatch):
+    """只截到本页时，哪怕页面自报 has_more=True 也不能报 True（P0）。
+
+    has_more 必须由「真的截到下一页」证明，否则前端会一直请求却拿不到新内容。
+    """
     monkeypatch.setattr(douyin_browser, "playwright_available", lambda: True)
 
     async def fake_pages(url, need_index, **kw):
@@ -191,7 +196,27 @@ async def test_fetch_collect_videos_trusts_payload_has_more(monkeypatch):
 
     monkeypatch.setattr(douyin_browser, "_open_collect_videos_pages", fake_pages)
     r = await douyin_browser.fetch_collect_videos("999", cursor=0)
-    assert r["has_more"] is True and r["cursor"] == 1
+    assert r["has_more"] is False and r["cursor"] == 1
+
+
+@pytest.mark.asyncio
+async def test_fetch_collect_videos_deep_page_maps_correctly(monkeypatch):
+    """深层页取第 N 页（不能退回首屏），页序来自游标链。"""
+    monkeypatch.setattr(douyin_browser, "playwright_available", lambda: True)
+    chain = [_vpage("1", "2", has_more=True, cursor=20),
+             _vpage("3", "4", has_more=True, cursor=40),
+             _vpage("5", "6", has_more=False, cursor=0)]
+    seen = {}
+
+    async def fake_pages(url, need_index, **kw):
+        seen["need"] = need_index
+        return chain
+
+    monkeypatch.setattr(douyin_browser, "_open_collect_videos_pages", fake_pages)
+    r = await douyin_browser.fetch_collect_videos("999", cursor=2)
+    assert seen["need"] == 2
+    assert [it["aweme_id"] for it in r["items"]] == ["5", "6"]
+    assert r["cursor"] == 3 and r["has_more"] is False
 
 
 @pytest.mark.asyncio
@@ -209,39 +234,283 @@ async def test_fetch_collect_videos_need_login(monkeypatch):
 
 
 def test_cursor_page_index_normalizes():
-    """cursor 对外是页码：历史时间戳/负数/非法值回退第 0 页。"""
+    """cursor 对外是页码；认不出的游标返回 None（不回退首屏）。"""
     assert douyin_browser._cursor_page_index(0) == 0
     assert douyin_browser._cursor_page_index(3) == 3
     assert douyin_browser._cursor_page_index("2") == 2
-    assert douyin_browser._cursor_page_index(-1) == 0
-    assert douyin_browser._cursor_page_index(1699999999999) == 0   # 旧 max_cursor 时间戳
-    assert douyin_browser._cursor_page_index(None) == 0
-    assert douyin_browser._cursor_page_index("bad") == 0
+    assert douyin_browser._cursor_page_index(-1) is None
+    assert douyin_browser._cursor_page_index(1699999999999) is None   # 旧 max_cursor 时间戳
+    assert douyin_browser._cursor_page_index(1001) is None
+    assert douyin_browser._cursor_page_index(None) is None
+    assert douyin_browser._cursor_page_index("bad") is None
+    assert douyin_browser._cursor_page_index(True) is None
 
 
-def test_page_signature_dedupes_same_page():
-    """同一页重复触发时指纹相同（用于过滤视图重绘）。"""
-    a = _vpage("1", "2", has_more=True, cursor=10)
-    b = _vpage("1", "2", has_more=True, cursor=10)
-    assert douyin_browser._page_signature(a) == douyin_browser._page_signature(b)
-    c = _vpage("3", "4", has_more=True, cursor=20)
-    assert douyin_browser._page_signature(a) != douyin_browser._page_signature(c)
+def test_page_signature_includes_all_ids_and_body_hash():
+    """指纹要覆盖整页 id 与 body 哈希：前 3 条相同也可能是不同页（P2）。"""
+    a = _vpage("1", "2", "3", "4", has_more=True, cursor=10)
+    b = _vpage("1", "2", "3", "5", has_more=True, cursor=10)
+    assert a["aweme_list"][:3] == b["aweme_list"][:3]      # 前 3 条一模一样
+    assert douyin_browser._page_signature(a) != douyin_browser._page_signature(b)
+    # 同一页重复返回（含无 cursor 的响应）指纹一致
+    c = _vpage("1", "2", has_more=True, cursor=10)
+    d = _vpage("1", "2", has_more=True, cursor=10)
+    assert douyin_browser._page_signature(c) == douyin_browser._page_signature(d)
+    no_cursor = {"aweme_list": [{"aweme_id": "7"}], "has_more": True}
+    assert douyin_browser._page_signature(no_cursor) == \
+        douyin_browser._page_signature(dict(no_cursor))
+
+
+def _entry(req_cursor, payload):
+    return {"key": str(req_cursor), "payload": payload}
+
+
+def test_pages_from_entries_orders_by_cursor_not_arrival():
+    """响应乱序到达时，页序仍按 cursor 链（P0）。"""
+    p0 = _vpage("1", "2", has_more=True, cursor=20)
+    p1 = _vpage("3", "4", has_more=True, cursor=40)
+    p2 = _vpage("5", "6", has_more=False, cursor=0)
+    pages = douyin_browser._pages_from_entries(
+        [_entry(40, p2), _entry(0, p0), _entry(20, p1)])
+    assert [p["aweme_list"][0]["aweme_id"] for p in pages] == ["1", "3", "5"]
+
+
+def test_pages_from_entries_dedupes_duplicate_response():
+    """同一页重复返回（网络重试/视图重绘）只算一页（P0）。"""
+    p0 = _vpage("1", "2", has_more=True, cursor=20)
+    p1 = _vpage("3", "4", has_more=False, cursor=0)
+    pages = douyin_browser._pages_from_entries(
+        [_entry(0, p0), _entry(0, p0), _entry(20, p1)])
+    assert [p["aweme_list"][0]["aweme_id"] for p in pages] == ["1", "3"]
+
+
+def test_pages_from_entries_ignores_unlinked_response():
+    """孤立响应（请求游标不在链上）不能插进页序。"""
+    p0 = _vpage("1", "2", has_more=False, cursor=0)
+    stray = _vpage("9", "9", has_more=True, cursor=999)
+    pages = douyin_browser._pages_from_entries([_entry(0, p0), _entry(999, stray)])
+    assert len(pages) == 1
+
+
+def test_pages_from_entries_fallback_when_cursor_stalls():
+    """响应给不出可推进的 cursor 时按到达顺序兜底，功能不至于整体失效。"""
+    p0 = _vpage("1", "2", has_more=True, cursor=0)      # cursor 指回自己 = 不推进
+    p1 = _vpage("3", "4", has_more=False, cursor=0)
+    pages = douyin_browser._pages_from_entries([_entry(0, p0), _entry(20, p1)])
+    assert [p["aweme_list"][0]["aweme_id"] for p in pages] == ["1", "3"]
+
+
+def test_pages_from_entries_waits_for_cursor_page_not_out_of_order():
+    """cursor 只是"还没到"时不要拿乱序响应占位（P0 关键回归）。"""
+    p0 = _vpage("1", "2", has_more=True, cursor=20)
+    stray = _vpage("9", "9", has_more=True, cursor=999)
+    pages = douyin_browser._pages_from_entries([_entry(999, stray), _entry(0, p0)])
+    assert [p["aweme_list"][0]["aweme_id"] for p in pages] == ["1"]
+
+
+def test_request_cursor_parsing():
+    base = "https://www.douyin.com/aweme/v1/web/collects/video/list/"
+    assert douyin_browser._request_cursor(base + "?cursor=20&count=20") == "20"
+    assert douyin_browser._request_cursor(base + "?max_cursor=40") == "40"
+    assert douyin_browser._request_cursor(base) == "0"        # 首屏不带参数
+    assert douyin_browser._request_cursor("") == "0"
 
 
 @pytest.mark.asyncio
 async def test_fetch_collect_videos_legacy_timestamp_cursor(monkeypatch):
-    """老前端回传 max_cursor 时间戳时按第 0 页处理，不会去滚上千页。"""
+    """认不出的游标（旧 max_cursor 时间戳）返回空页，绝不回退首屏（P2）。"""
     monkeypatch.setattr(douyin_browser, "playwright_available", lambda: True)
-    seen = {}
+    called = {}
 
     async def fake_pages(url, need_index, **kw):
-        seen["idx"] = need_index
+        called["hit"] = True
         return [_vpage("1", has_more=False)]
 
     monkeypatch.setattr(douyin_browser, "_open_collect_videos_pages", fake_pages)
     r = await douyin_browser.fetch_collect_videos("999", cursor=1699999999999)
-    assert seen["idx"] == 0
-    assert [it["aweme_id"] for it in r["items"]] == ["1"]
+    assert r == {"items": [], "has_more": False, "cursor": 0}
+    assert "hit" not in called        # 根本不该打开浏览器
+
+
+# ---------------- 回放式集成测试（假 Playwright，不启动真实浏览器） ----------------
+class _FakeResp:
+    """模拟 Playwright Response：url/request.url/headers/text()。"""
+
+    def __init__(self, url, payload):
+        self.url = url
+        self.request = types.SimpleNamespace(url=url)
+        self.headers = {"content-type": "application/json; charset=utf-8"}
+        self._payload = payload
+
+    async def text(self):
+        return json.dumps(self._payload, ensure_ascii=False)
+
+
+class _FakeMouse:
+    def __init__(self):
+        self.wheel_calls = 0
+
+    async def wheel(self, x, y):
+        self.wheel_calls += 1
+
+
+class _FakePage:
+    """按「阶段批次」回放响应：goto/reload 发第 0 批，每次滚动发下一批。"""
+
+    def __init__(self, batches, *, fail_scroll=False):
+        self.batches = list(batches)
+        self.fail_scroll = fail_scroll
+        self.handlers: list = []
+        self.scrolls = 0
+        self.mouse = _FakeMouse()
+
+    def on(self, event, handler):
+        assert event == "response"
+        self.handlers.append(handler)
+
+    async def goto(self, url, **kw):
+        await self._emit(0)
+
+    async def reload(self, **kw):
+        await self._emit(0)
+
+    async def evaluate(self, script):
+        if self.fail_scroll:
+            raise RuntimeError("滚动失败")
+        self.scrolls += 1
+        await self._emit(self.scrolls)
+
+    async def _emit(self, idx):
+        if idx >= len(self.batches):
+            return
+        for url, payload in self.batches[idx]:
+            for handler in list(self.handlers):
+                await handler(_FakeResp(url, payload))
+
+
+class _FakeContext:
+    def __init__(self, page, *, fail_new_page=False, close_error=False):
+        self.pages: list = []
+        self.page = page
+        self.fail_new_page = fail_new_page
+        self.close_error = close_error
+        self.closed = False
+
+    async def new_page(self):
+        if self.fail_new_page:
+            raise RuntimeError("new_page 失败")
+        return self.page
+
+    async def add_cookies(self, cookies):
+        pass
+
+    async def close(self):
+        self.closed = True
+        if self.close_error:
+            raise RuntimeError("close 失败")
+
+
+class _FakeBrowser:
+    def __init__(self, ctx):
+        self.ctx = ctx
+        self.closed = False
+
+    async def new_context(self, **kw):
+        return self.ctx
+
+    async def close(self):
+        self.closed = True
+
+
+def _install_fake_playwright(monkeypatch, *, batches, fail_new_page=False,
+                             close_error=False, fail_scroll=False):
+    """把 playwright.async_api 换成可回放的假实现，用于无浏览器集成测试。"""
+    page = _FakePage(batches, fail_scroll=fail_scroll)
+    ctx = _FakeContext(page, fail_new_page=fail_new_page, close_error=close_error)
+    browser = _FakeBrowser(ctx)
+
+    class _Chromium:
+        async def launch(self, **kw):
+            return browser
+
+        async def launch_persistent_context(self, path, **kw):
+            return ctx
+
+    class _PW:
+        chromium = _Chromium()
+
+    class _CM:
+        async def __aenter__(self):
+            return _PW()
+
+        async def __aexit__(self, *exc):
+            return False
+
+    mod = types.ModuleType("playwright.async_api")
+    mod.async_playwright = lambda: _CM()
+    monkeypatch.setitem(sys.modules, "playwright", types.ModuleType("playwright"))
+    monkeypatch.setitem(sys.modules, "playwright.async_api", mod)
+    monkeypatch.setattr(douyin_browser, "playwright_available", lambda: True)
+    monkeypatch.setattr(douyin_browser, "ensure_playwright_temp", lambda: None)
+    return types.SimpleNamespace(page=page, ctx=ctx, browser=browser)
+
+
+_API = "https://www.douyin.com/aweme/v1/web/collects/video/list/"
+
+
+@pytest.mark.asyncio
+async def test_replay_out_of_order_and_duplicate_responses(monkeypatch):
+    """响应乱序 + 重复返回时，页序仍正确，且浏览器资源被释放（P0/P1）。"""
+    p0 = _vpage("1", "2", has_more=True, cursor=20)
+    p1 = _vpage("3", "4", has_more=False, cursor=0)
+    fake = _install_fake_playwright(monkeypatch, batches=[
+        [],                                                      # goto：首屏没触发
+        [(_API + "?cursor=20&count=20", p1)],                    # 先到的是"第 2 页"
+        [(_API + "?cursor=0&count=20", p0),                      # 首屏姗姗来迟
+         (_API + "?cursor=0&count=20", p0)],                     # 而且还重复了一次
+    ])
+    pages = await douyin_browser._open_collect_videos_pages(
+        "https://www.douyin.com/user/self?showTab=collect&collects_id=1", 0,
+        browser_path=None, profile_dir=None, cookies=None, timeout_ms=300)
+    assert [p["aweme_list"][0]["aweme_id"] for p in pages] == ["1", "3"]
+    assert fake.page.scrolls >= 2
+    assert fake.ctx.closed is True and fake.browser.closed is True
+
+
+@pytest.mark.asyncio
+async def test_replay_releases_resources_on_unexpected_error(monkeypatch):
+    """页面处理阶段抛非预期异常时也要关浏览器，并收敛成 internal（P1）。"""
+    fake = _install_fake_playwright(monkeypatch, batches=[], fail_new_page=True)
+    with pytest.raises(douyin_browser.DouyinResolveError) as ei:
+        await douyin_browser._open_collect_videos_pages(
+            "https://www.douyin.com/user/self?showTab=collect&collects_id=1", 0,
+            browser_path=None, profile_dir=None, cookies=None, timeout_ms=300)
+    assert ei.value.kind == "internal"
+    assert fake.ctx.closed is True and fake.browser.closed is True
+
+
+@pytest.mark.asyncio
+async def test_replay_scroll_failure_still_releases(monkeypatch):
+    """滚动异常（被吞掉）后仍正常收口并释放资源。"""
+    fake = _install_fake_playwright(monkeypatch, batches=[], fail_scroll=True)
+    pages = await douyin_browser._open_collect_videos_pages(
+        "https://www.douyin.com/user/self?showTab=collect&collects_id=1", 0,
+        browser_path=None, profile_dir=None, cookies=None, timeout_ms=300)
+    assert pages == []
+    assert fake.ctx.closed is True and fake.browser.closed is True
+
+
+@pytest.mark.asyncio
+async def test_replay_close_error_is_swallowed(monkeypatch):
+    """关闭资源本身报错不能影响结果（P1：分别捕获并吞掉关闭异常）。"""
+    p0 = _vpage("1", "2", has_more=False, cursor=0)
+    fake = _install_fake_playwright(
+        monkeypatch, batches=[[(_API + "?cursor=0", p0)]], close_error=True)
+    pages = await douyin_browser._open_collect_videos_pages(
+        "https://www.douyin.com/user/self?showTab=collect&collects_id=1", 0,
+        browser_path=None, profile_dir=None, cookies=None, timeout_ms=300)
+    assert [p["aweme_list"][0]["aweme_id"] for p in pages] == ["1"]
+    assert fake.ctx.closed is True and fake.browser.closed is True
 
 
 # ---------------- 适配器层 ----------------
