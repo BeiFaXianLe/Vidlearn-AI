@@ -13,6 +13,7 @@ import asyncio
 import json
 import os
 import sys
+import time
 import urllib.request
 from pathlib import Path
 
@@ -304,6 +305,8 @@ async def resolve_article(url: str, *, browser_path: str | None = None,
 COLLECT_PAGE_URL = "https://www.douyin.com/user/self?showTab=collect"
 _COLLECTS_LIST_API = "collects/list"
 _COLLECTS_VIDEO_API = "collects/video/list"
+# 页码游标的合理上限：超过它的 cursor 视为非页码（如历史 max_cursor 时间戳），回退第 0 页
+_MAX_PAGE_INDEX = 1000
 
 
 def _first(d: dict, *keys, default=None):
@@ -399,19 +402,228 @@ async def fetch_collect_videos(collects_id: str, *, cursor: int = 0, count: int 
                                profile_dir: str | None = None,
                                cookies: dict[str, str] | None = None,
                                timeout_ms: int = 30000) -> dict:
-    """打开某个收藏夹页面，拦截 collects/video/list 响应，返回 {items, has_more, cursor}。"""
+    """打开收藏夹页并滚动触发分页，返回**第 cursor 页**，形如 {items, has_more, cursor}。
+
+    为什么不直接请求接口：``collects/video/list`` 需要 a_bogus 运行时签名，裸 HTTP
+    既不能指定 cursor 也会被 403。这里复用真实浏览器——打开收藏夹页面，让页面自己
+    完成签名，在滚动到底部时由页面触发下一页请求，再拦截对应的 JSON。
+
+    游标语义（对外契约不变，cursor 始终是 int）：
+    - ``cursor`` 是**页码**（0 起），不是抖音原始的 max_cursor 时间戳；
+      「加载更多」时把上次返回的 cursor 原样回传即可，调用方不必理解它；
+    - 返回的 ``cursor`` 指向下一页；目标页不存在（已到末尾/页码越界）时返回
+      空 items + has_more=False，绝不重复返回首屏，避免前端重复追加。
+
+    ``count`` **不生效**：该接口页大小由抖音服务端决定，客户端无法控制，
+    这里仅保留参数以兼容既有调用；返回条数以实际截获到的该页为准。
+
+    代价：抖音只暴露「滚动加载」，所以取第 N 页要从首屏滚 N 屏，页数越深越慢
+    （前端每次只前进一页，实际点击感知不明显）；另有总时长预算兜底，避免异常
+    游标长时间占用浏览器。
+    """
+    page_index = _cursor_page_index(cursor)
     url = (f"https://www.douyin.com/user/self?showTab=collect"
            f"&collects_id={collects_id}")
-    captured: dict = {}
-    await _open_collect_page(
-        _COLLECTS_VIDEO_API, url, captured,
+    pages = await _open_collect_videos_pages(
+        url, page_index,
         browser_path=browser_path, profile_dir=profile_dir,
         cookies=cookies, timeout_ms=timeout_ms)
-    payload = captured.get("videos")
-    if payload is None:
+    if not pages:
         raise DouyinResolveError(
             "need_login", "未读取到收藏夹内容：请先登录抖音，或稍后重试（可能被风控）")
-    return _parse_collect_videos(payload)
+    if page_index >= len(pages):
+        # 目标页没被截获到：要么已经到底，要么页码跳太远。返回空页并收口。
+        return {"items": [], "has_more": False, "cursor": page_index}
+    result = _parse_collect_videos(pages[page_index])
+    items = result.get("items") or []
+    next_index = page_index + 1
+    # 是否还有下一页：已截获到更后面的页肯定有；否则信任本页的 has_more。
+    # 本页没有有效条目时直接收口，否则前端会拿不到新数据却继续翻页（原地打转）。
+    has_more = bool(items) and (len(pages) > next_index or bool(result.get("has_more")))
+    result["has_more"] = has_more
+    result["cursor"] = next_index
+    return result
+
+
+def _cursor_page_index(cursor) -> int:
+    """把对外 cursor 归一成页码（0 起）。
+
+    兼容两种历史输入：页码游标，以及老版本可能回传的抖音原始 max_cursor
+    （毫秒时间戳量级）。超出合理范围的一律回退到第 0 页，避免把时间戳当成
+    上千页去滚动。
+    """
+    try:
+        v = int(cursor)
+    except (TypeError, ValueError):
+        return 0
+    if v < 0 or v > _MAX_PAGE_INDEX:
+        return 0
+    return v
+
+
+def _page_signature(payload: dict) -> tuple:
+    """一页响应的指纹，用于过滤视图重绘造成的重复拦截。"""
+    awemes = _first(payload or {}, "aweme_list", "awemes", "data", default=[]) or []
+    ids = tuple(str((a or {}).get("aweme_id"))
+                for a in awemes[:3] if isinstance(a, dict))
+    return (str((payload or {}).get("cursor")),
+            bool((payload or {}).get("has_more")), ids)
+
+
+async def _scroll_to_bottom(page) -> None:
+    """把收藏夹列表滚到底部，触发页面自己发起下一页请求。
+
+    抖音收藏页可能用 window 滚动，也可能用内部滚动容器（虚拟列表），
+    所以两种都试：先滚所有可滚动容器并派发 scroll 事件，再补一次鼠标滚轮
+    （部分懒加载只监听 wheel）。失败不影响主流程。
+    """
+    try:
+        await page.evaluate(
+            """() => {
+                const els = [document.scrollingElement, document.documentElement]
+                    .filter(Boolean);
+                for (const el of document.querySelectorAll('*')) {
+                    if (el.clientHeight > 100 && el.scrollHeight > el.clientHeight + 40) {
+                        els.push(el);
+                    }
+                }
+                for (const el of els) {
+                    try { el.scrollTop = el.scrollHeight; } catch (e) {}
+                }
+                window.scrollTo(0, (document.scrollingElement
+                    || document.documentElement).scrollHeight);
+                window.dispatchEvent(new Event('scroll'));
+                document.dispatchEvent(new Event('scroll'));
+            }"""
+        )
+    except Exception:
+        pass
+    try:
+        await page.mouse.wheel(0, 3000)
+    except Exception:
+        pass
+
+
+async def _open_collect_videos_pages(page_url: str, need_index: int, *,
+                                     browser_path: str | None, profile_dir: str | None,
+                                     cookies: dict[str, str] | None,
+                                     timeout_ms: int) -> list[dict]:
+    """打开收藏夹页并滚动触发 collects/video/list，按出现顺序返回各页 JSON。
+
+    返回列表第 0 项是首屏。截获到第 ``need_index`` 页后会再多滚一屏，
+    用「是否真的截到下一页」来判定 has_more；页面自报 has_more 为假或滚动
+    不再产生新响应时停止。未登录/被风控时返回空列表，由调用方转成 need_login。
+    """
+    if not playwright_available():
+        raise DouyinResolveError("internal", "未安装 playwright")
+    ensure_playwright_temp()
+    from playwright.async_api import async_playwright
+
+    pages: list[dict] = []
+    seen: set[tuple] = set()
+
+    def _append(data: dict) -> None:
+        sig = _page_signature(data)
+        if sig in seen:                     # 同一页被重复触发（视图重绘）时只记一次
+            return
+        seen.add(sig)
+        pages.append(data)
+
+    async with async_playwright() as p:
+        launch_options = {"headless": True,
+                          "args": ["--disable-blink-features=AutomationControlled",
+                                   "--disable-dev-shm-usage"]}
+        ctx_options = {"user_agent": UA, "viewport": {"width": 1280, "height": 900},
+                       "locale": "zh-CN"}
+        bp = browser_path or find_chrome()
+        if bp:
+            launch_options["executable_path"] = bp
+        browser = None
+        try:
+            if profile_dir:
+                Path(profile_dir).mkdir(parents=True, exist_ok=True)
+                ctx = await p.chromium.launch_persistent_context(
+                    str(profile_dir), **launch_options, **ctx_options)
+            else:
+                browser = await p.chromium.launch(**launch_options)
+                ctx = await browser.new_context(**ctx_options)
+        except Exception as e:  # noqa: BLE001
+            raise DouyinResolveError("internal", f"启动浏览器失败：{str(e)[:120]}")
+        if cookies:
+            try:
+                await ctx.add_cookies([
+                    {"name": k, "value": v, "domain": ".douyin.com", "path": "/"}
+                    for k, v in cookies.items() if k and v
+                ])
+            except Exception:
+                pass
+        page = await ctx.new_page() if not ctx.pages else ctx.pages[0]
+
+        async def on_resp(resp):
+            if _COLLECTS_VIDEO_API not in resp.url:
+                return
+            try:
+                if "json" not in (resp.headers.get("content-type", "") or ""):
+                    return
+                txt = await resp.text()
+                if not txt or len(txt) < 20:
+                    return
+                data = json.loads(txt)
+                if isinstance(data, dict):
+                    _append(data)
+            except Exception:
+                pass
+
+        page.on("response", on_resp)
+        try:
+            await page.goto(page_url, wait_until="domcontentloaded", timeout=timeout_ms)
+        except Exception:
+            pass
+
+        steps = max(1, timeout_ms // 300)
+
+        async def _wait_pages(before: int, ticks: int) -> None:
+            """等待新页响应，最多 ticks 个 0.3s。"""
+            for _ in range(max(1, ticks)):
+                if len(pages) > before:
+                    return
+                await asyncio.sleep(0.3)
+
+        # 等首屏；首屏偶发不触发接口，刷新一次再等（与单视频解析通道一致）
+        for attempt in range(2):
+            await _wait_pages(0, steps)
+            if pages:
+                break
+            if attempt == 0:
+                try:
+                    await page.reload(wait_until="domcontentloaded", timeout=timeout_ms)
+                except Exception:
+                    pass
+
+        wait_ticks = max(3, min(10, steps // 10))
+        max_scrolls = max(need_index + 3, 3)
+        # 总时长预算：逐屏滚动是 O(页数)，异常大的页码也不能把浏览器一直占着
+        scroll_deadline = time.monotonic() + max(20.0, (timeout_ms / 1000.0) * 2)
+        for _ in range(max_scrolls):
+            if time.monotonic() > scroll_deadline:
+                break                                # 预算耗尽：当作没截到该页
+            if len(pages) > need_index:
+                if len(pages) > need_index + 1:      # 已多截一页，够判定 has_more 了
+                    break
+                if not bool((pages[-1] or {}).get("has_more")):
+                    break                            # 本页自报到底，不用再滚
+            before = len(pages)
+            await _scroll_to_bottom(page)
+            await _wait_pages(before, wait_ticks)
+            if len(pages) == before:                 # 滚动后没有新响应：到底了
+                break
+        try:
+            await ctx.close()
+            if browser is not None:
+                await browser.close()
+        except Exception:
+            pass
+    return pages
 
 
 async def _open_collect_page(api_keyword: str, page_url: str, captured: dict, *,
