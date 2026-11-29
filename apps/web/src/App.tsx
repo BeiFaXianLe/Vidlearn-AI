@@ -87,6 +87,12 @@ export default function App() {
     return () => window.removeEventListener("popstate", onPop);
   }, []);
 
+  // 深链：?video=<id> 直接打开详情（PWA 通知点击 / 刷新后直达）
+  useEffect(() => {
+    const vid = new URLSearchParams(window.location.search).get("video");
+    if (vid) setView({ name: "detail", id: vid });
+  }, []);
+
   return (
     <div className="app">
       <aside className="sidebar">
@@ -181,6 +187,29 @@ export default function App() {
           <Detail id={view.id} onBack={() => window.history.back()} show={show} />
         )}
       </main>
+
+      {/* 移动端底部导航（窄屏显示，桌面隐藏） */}
+      <nav className="mobiletab">
+        <button
+          className={"mtab" + (view.name === "home" && !favMode ? " active" : "")}
+          onClick={() => { setFavMode(false); setView({ name: "home" }); }}
+        >
+          <span className="mi">▦</span>首页
+        </button>
+        <button className={"mtab" + (view.name === "tasks" ? " active" : "")} onClick={openTasks}>
+          <span className="mi">⇅</span>任务
+          {activeTaskCount > 0 && <span className="mcount">{activeTaskCount}</span>}
+        </button>
+        <button
+          className={"mtab" + (view.name === "home" && favMode ? " active" : "")}
+          onClick={() => { setFavMode(true); setView({ name: "home" }); }}
+        >
+          <span className="mi">★</span>收藏
+        </button>
+        <button className={"mtab" + (view.name === "settings" ? " active" : "")} onClick={() => setView({ name: "settings" })}>
+          <span className="mi">⚙</span>我的
+        </button>
+      </nav>
 
       {importOpen && (
         <ImportModal
