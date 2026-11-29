@@ -32,6 +32,16 @@ async def lifespan(app: FastAPI):
                                  public_key=settings.vapid_public_key,
                                  private_key=settings.vapid_private_key,
                                  subject=settings.vapid_subject)
+
+    # 任务进入终态(done/error) → 后台线程推送，避免阻塞请求
+    def _on_terminal(job):
+        try:
+            import threading as _t
+            _t.Thread(target=app.state.push.notify_task, args=(job,), daemon=True).start()
+        except Exception:
+            pass
+
+    app.state.jobs.set_terminal_hook(_on_terminal)
     # 下载并发闸门（默认 1 路；可用 VIDLEARN_DOWNLOAD_CONCURRENCY 调整）
     import asyncio as _asyncio
     app.state.download_sem = _asyncio.Semaphore(max(1, settings.download_concurrency))

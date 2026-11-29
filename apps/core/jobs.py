@@ -19,6 +19,7 @@ class JobStore:
         self._lock = threading.Lock()
         self._conn = conn
         self._db_lock = db_lock or threading.RLock()
+        self._terminal_hook = None
         if conn is not None:
             self._load()
 
@@ -71,6 +72,20 @@ class JobStore:
                 self._persist(job)
 
     # ---------- 公开接口 ----------
+    def set_terminal_hook(self, fn) -> None:
+        """注册「任务进入终态(done/error)」回调 fn(dict)。每个任务只触发一次。"""
+        self._terminal_hook = fn
+
+    def _fire_terminal(self, job: dict) -> None:
+        """锁外调用终态回调；回调异常绝不影响任务本身。"""
+        hook = self._terminal_hook
+        if hook is None:
+            return
+        try:
+            hook(dict(job))
+        except Exception:      # 推送等失败不影响任务
+            pass
+
     def create(self, *, stage: str = "排队中", payload: dict | None = None) -> str:
         job_id = uuid.uuid4().hex
         with self._lock:
@@ -92,10 +107,12 @@ class JobStore:
         - 自动补 `at`（时间戳）与 `retryable` 默认值；
         - 同时把原因写日志，保证即使前端没看到，日志里也能查。
         """
+        terminal = None
         with self._lock:
             j = self._jobs.get(job_id)
             if j is None:
                 return
+            prev_status = j.get("status")
             err = dict(error or {})
             err.setdefault("stage", j.get("stage"))
             err.setdefault("retryable", True)
@@ -111,6 +128,8 @@ class JobStore:
             j["error"] = err
             j["updated_at"] = _now()
             self._persist(j)
+            if prev_status not in ("done", "error"):
+                terminal = dict(j)
         try:
             from apps.core.logging_setup import get_logger
             get_logger("jobs").warning(
@@ -119,6 +138,8 @@ class JobStore:
                 (err.get("detail") or "")[:600])
         except Exception:      # 日志失败不影响任务状态
             pass
+        if terminal is not None:
+            self._fire_terminal(terminal)
 
     def control(self, job_id: str, action: str) -> dict | None:
         """action: pause | resume | cancel"""
@@ -147,10 +168,12 @@ class JobStore:
         return bool(j and j.get("control") == "paused")
 
     def update(self, job_id: str, *, _clear: tuple = (), **fields) -> None:
+        terminal = None
         with self._lock:
             j = self._jobs.get(job_id)
             if j is None:
                 return
+            prev_status = j.get("status")
             for k, v in fields.items():
                 if v is not None:
                     j[k] = v
@@ -158,6 +181,10 @@ class JobStore:
                 j[k] = None
             j["updated_at"] = _now()
             self._persist(j)
+            if j.get("status") in ("done", "error") and prev_status not in ("done", "error"):
+                terminal = dict(j)
+        if terminal is not None:
+            self._fire_terminal(terminal)
 
     def get(self, job_id: str) -> dict[str, Any] | None:
         with self._lock:
