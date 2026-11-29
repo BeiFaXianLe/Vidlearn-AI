@@ -500,3 +500,6 @@ button,input,textarea,select{font:inherit}button{cursor:pointer;border:0;backgro
   padding:10px 12px;font-size:14px;resize:vertical;outline:none;font-family:inherit}
 .pastebox textarea:focus{border-color:#b9c4ff;box-shadow:0 0 0 3px #eef1ff}
 .pasteacts{display:flex;justify-content:flex-end;gap:8px;margin-top:12px}
+
+/* 移动端：toast 抬高到工具条之上，避免被底部导航遮挡 */
+@media(max-width:720px){ .toast{bottom:84px} }
