@@ -46,6 +46,7 @@ export default function SettingsPage({ show }: { show: (m: string) => void }) {
   const [qrOpen, setQrOpen] = useState(false);
   const [qrImg, setQrImg] = useState("");
   const [qrMsg, setQrMsg] = useState("");
+  const [qrKind, setQrKind] = useState<"bilibili" | "douyin">("bilibili");
   const qrTimer = useRef<number | null>(null);
   const stopQrPoll = () => {
     if (qrTimer.current) {
@@ -168,38 +169,58 @@ export default function SettingsPage({ show }: { show: (m: string) => void }) {
 
   const connected = (id: string) => cred[id]?.status === "valid";
 
-  async function startBiliQr() {
+  async function startQr(kind: "bilibili" | "douyin") {
     stopQrPoll();
+    setQrKind(kind);
+    setQrImg("");
     setQrMsg("正在获取二维码…");
     setQrOpen(true);
     try {
-      const r = await api.biliQr();
-      if (!r.ok) {
-        setQrImg("");
-        setQrMsg(r.message || "获取二维码失败");
-        return;
-      }
-      setQrImg(r.image_data_url);
-      setQrMsg("请用 B站 App 扫码");
-      qrTimer.current = window.setInterval(async () => {
-        try {
-          const s = await api.biliQrStatus(r.key);
-          if (s.status === "success") {
-            stopQrPoll();
-            setQrOpen(false);
-            setQrImg("");
-            show("B站登录已更新");
-            loadCreds();
-          } else if (s.status === "expired") {
-            stopQrPoll();
-            setQrMsg("二维码已过期，请重新获取");
-          } else {
-            setQrMsg(s.message || "等待扫码");
-          }
-        } catch {
-          /* ignore */
+      if (kind === "bilibili") {
+        const r = await api.biliQr();
+        if (!r.ok) {
+          setQrMsg(r.message || "获取二维码失败");
+          return;
         }
-      }, 2000);
+        setQrImg(r.image_data_url);
+        setQrMsg("请用 B站 App 扫码");
+        qrTimer.current = window.setInterval(async () => {
+          try {
+            const s = await api.biliQrStatus(r.key);
+            if (s.status === "success") {
+              stopQrPoll(); setQrOpen(false); setQrImg("");
+              show("B站登录已更新"); loadCreds();
+            } else if (s.status === "expired") {
+              stopQrPoll(); setQrMsg("二维码已过期，请点击「重新获取」");
+            } else {
+              setQrMsg(s.message || "等待扫码");
+            }
+          } catch { /* ignore */ }
+        }, 2000);
+      } else {
+        const r = await api.douyinQr();
+        if (!r.ok) {
+          setQrMsg(r.code === "no_browser"
+            ? "服务器没有可用的浏览器，请到电脑端更新抖音登录"
+            : (r.message || "获取二维码失败"));
+          return;
+        }
+        setQrImg(r.image_data_url);
+        setQrMsg("请用抖音 App 扫码");
+        qrTimer.current = window.setInterval(async () => {
+          try {
+            const s = await api.douyinQrStatus(r.session);
+            if (s.status === "success") {
+              stopQrPoll(); setQrOpen(false); setQrImg("");
+              show("抖音登录已更新"); loadCreds();
+            } else if (s.status === "expired" || s.status === "error") {
+              stopQrPoll(); setQrMsg("二维码已失效，请点击「重新获取」");
+            } else {
+              setQrMsg(s.message || "等待扫码");
+            }
+          } catch { /* ignore */ }
+        }, 2000);
+      }
     } catch (e: any) {
       setQrImg("");
       setQrMsg("获取失败: " + (e?.message || e));
@@ -319,8 +340,13 @@ export default function SettingsPage({ show }: { show: (m: string) => void }) {
                       {pending[c.id] === "verify" ? "检测中…" : "检测登录"}
                     </button>
                     {c.id === "bilibili" && (
-                      <button className="btn soft" disabled={!!pending[c.id]} onClick={startBiliQr}>
+                      <button className="btn soft" disabled={!!pending[c.id]} onClick={() => startQr("bilibili")}>
                         扫码更新
+                      </button>
+                    )}
+                    {c.id === "douyin" && (
+                      <button className="btn soft" onClick={() => startQr("douyin")}>
+                        手机扫码
                       </button>
                     )}
                     {c.id === "douyin" && (
@@ -427,15 +453,15 @@ export default function SettingsPage({ show }: { show: (m: string) => void }) {
       {qrOpen && (
         <div className="pastemask" onClick={() => { stopQrPoll(); setQrOpen(false); }}>
           <div className="pastebox" onClick={(e) => e.stopPropagation()} style={{ textAlign: "center" }}>
-            <h3>B站扫码登录</h3>
+            <h3>{qrKind === "bilibili" ? "B站扫码登录" : "抖音扫码登录"}</h3>
             <p className="pastehint">{qrMsg}</p>
             {qrImg && (
-              <img src={qrImg} alt="B站登录二维码"
+              <img src={qrImg} alt="登录二维码"
                 style={{ width: 200, height: 200, margin: "8px auto", display: "block" }} />
             )}
             <div className="pasteacts">
               <button className="btn" onClick={() => { stopQrPoll(); setQrOpen(false); }}>关闭</button>
-              <button className="btn primary" onClick={startBiliQr}>重新获取</button>
+              <button className="btn primary" onClick={() => startQr(qrKind)}>重新获取</button>
             </div>
           </div>
         </div>
