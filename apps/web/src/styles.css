@@ -485,3 +485,18 @@ button,input,textarea,select{font:inherit}button{cursor:pointer;border:0;backgro
   .toolbar{gap:8px}
   .topbar{flex-wrap:wrap;gap:8px}
 }
+
+/* ===== 剪贴板入口 ===== */
+.clipbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:10px 0 0;
+  padding:10px 14px;border:1px solid #dbe1ff;background:#eef1ff;border-radius:12px;font-size:13px;color:#3a4670}
+.clipbar code{background:#fff;border:1px solid #e6e9f2;border-radius:6px;padding:1px 6px;
+  max-width:52vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pastemask{position:fixed;inset:0;background:#101c3b66;display:flex;align-items:center;
+  justify-content:center;z-index:40;padding:16px}
+.pastebox{background:#fff;border-radius:16px;padding:20px;width:min(520px,92vw);box-shadow:var(--shadow)}
+.pastebox h3{margin:0 0 6px;font-size:16px}
+.pastehint{margin:0 0 12px;color:#8a93a6;font-size:12px}
+.pastebox textarea{width:100%;box-sizing:border-box;border:1px solid #dfe3ee;border-radius:10px;
+  padding:10px 12px;font-size:14px;resize:vertical;outline:none;font-family:inherit}
+.pastebox textarea:focus{border-color:#b9c4ff;box-shadow:0 0 0 3px #eef1ff}
+.pasteacts{display:flex;justify-content:flex-end;gap:8px;margin-top:12px}
