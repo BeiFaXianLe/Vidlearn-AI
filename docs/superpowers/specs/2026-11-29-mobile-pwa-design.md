@@ -29,6 +29,7 @@ VidLearn AI 目前是「本地/服务器部署 + 桌面浏览器」的个人视�
 | 服务器网络 | 有公网 IP，无域名/HTTPS → 用 **DuckDNS 免费子域 + Let's Encrypt** |
 | 完成通知 | **需要**（Web Push） |
 | 技术路线 | **A：移动自适应 PWA**（不重写；后续可平滑升级到 Capacitor 原生壳） |
+| 平台登录态 | **B站 + 抖音 都支持手机端「扫码更新」登录态**（不做手机端粘贴 Cookie） |
 
 ## 2. 总体架构
 
@@ -118,6 +119,33 @@ VidLearn AI 目前是「本地/服务器部署 + 桌面浏览器」的个人视�
 
 - 零改动，全部复用。`/api/intake`、`/api/intake/batch`、`/api/probe`、`/api/tasks*`、`/api/videos*`、`/api/analysis/*`、`/api/videos/{id}/qa`(SSE)、`/api/videos/{id}/media`(Range) 等。
 
+### 4.5 平台账号登录态（手机端「扫码更新」）
+
+**现状**（`apps/api_s2.py` + `apps/core/credentials.py`）：
+- B站：`POST /api/credentials` 粘贴 Cookie 保存；`POST /api/credentials/verify` 真实校验登录态；`GET /api/credentials/{platform}` 返回状态（valid/expired/missing）。
+- 抖音：`POST /api/credentials/douyin/login` 在**服务器**开浏览器窗口扫码，`POST /api/credentials/douyin/cdp` 再从浏览器导出 Cookie；现在依赖"服务器屏幕上看到二维码"。
+
+**手机端目标**：不要求用户接触服务器屏幕、也不在手机上折腾 Cookie，改为**手机显示二维码、用 B站/抖音 App 扫码即可刷新登录态**。
+
+**方案**：
+1. **B站（官方扫码接口，无浏览器，最稳）**
+   - 后端新增 `GET /api/login/bilibili/qr` → 调 B站 passport 生成登录二维码，返回二维码图片（base64）与 `qrcode_key`。
+   - 前端在「账号」页展示二维码图片，提示用 B站 App 扫码。
+   - `GET /api/login/bilibili/qr/status?key=...` 轮询扫码状态（未扫/已扫待确认/成功/过期）；成功后 B站回调带 Cookie，后端取出 `SESSDATA` 等字段，走现有 `CredentialProvider.set("bilibili", ...)` 落库，返回 valid。
+2. **抖音（复用现有服务器浏览器，二维码转发手机）**
+   - 后端新增 `POST /api/login/douyin/qr` → 用现有 `apps/core/douyin_cdp.py` 启动/复用持久化 profile 的浏览器，导航到抖音登录页，截取登录二维码区域（元素截图）返回图片；同时记录该浏览器端口/profile。
+   - `GET /api/login/douyin/qr/status` 轮询：检测浏览器里是否已登录；成功则 `douyin_cdp.export_cookies` 导出并 `set("douyin", ...)` 落库，返回 valid。
+   - `POST /api/login/douyin/cancel` → 关闭本次登录浏览器，清理临时态。
+3. **前端「账号」页（手机端）**
+   - 展示两个平台卡片：B站 / 抖音，各自显示当前状态（valid / expired / missing）。
+   - 点「更新登录」→ 打开二维码弹层 → 轮询状态 → 成功即变为 valid。
+   - 该页同时提供「校验登录态」按钮，复用 `POST /api/credentials/verify`。
+
+**注意**：
+- 二维码有有效期（B站约 180s，抖音随平台），过期自动刷新并提供「换一张」。
+- 抖音扫码依赖服务器端浏览器（Chromium/CDP），与现有 `douyin_cdp` 能力一致；若服务器无 GUI/无可用的 Chromium，则该项降级为「需在电脑端更新」并在手机端提示。
+- 登录态轮询接口需鉴权（同 App Cookie），避免公网被随意调用。
+
 ## 5. 部署 / HTTPS
 
 1. **DuckDNS**：注册子域（如 `vidlearn-xxx.duckdns.org`），A 记录指向服务器公网 IP。
@@ -147,6 +175,7 @@ VidLearn AI 目前是「本地/服务器部署 + 桌面浏览器」的个人视�
 |---|---|
 | 服务器不可达 / 断网 | Service Worker 缓存界面壳 + 离线提示条 |
 | 登录过期（401） | 跳转登录页；登录后返回原页面 |
+| 平台登录态过期/缺失 | 在「账号」页扫码更新（见 4.5）；生成需登录的视频时提示先更新登录态 |
 | 不支持的链接 | `probe` 返回错误 → 顶部条提示「暂不支持该来源」 |
 | 剪贴板权限被拒 | 降级：显示手动粘贴框 |
 | 推送权限被拒 | 降级：提示「打开 App 查看进度」 |
@@ -163,12 +192,13 @@ VidLearn AI 目前是「本地/服务器部署 + 桌面浏览器」的个人视�
 ## 9. 分期计划
 
 - **P0（先能用）**：DuckDNS + Let's Encrypt HTTPS；移动自适应布局（底部 Tab、单列列表、详情单列）；PWA 可安装（manifest + SW）；剪贴板入口。
-- **P1**：Web Push 完成通知（后端订阅/触发 + 前端开关）；登录移动化（Cookie Secure/长效）。
-- **P2**：详情页播放/字幕/问答/笔记的移动端体验打磨。
+- **P1**：Web Push 完成通知（后端订阅/触发 + 前端开关）；App 登录移动化（Cookie Secure/长效）；**平台登录态「手机扫码更新」——先 B站（官方扫码接口，稳）**。
+- **P2**：**抖音扫码更新**（依赖服务器浏览器，稳定性次之）；详情页播放/字幕/问答/笔记的移动端体验打磨。
 
 ## 10. 明确不做（保留在电脑端）
 
 - 字幕校准、自定义收藏夹管理、系统设置高级项、本地上传大视频文件。
+- **手机端粘贴 Cookie 的登录方式**（改为扫码更新登录态，见 4.5）。
 - 原生分享扩展（当前走复制链接入口）；如后续需要，可平滑升级到 Capacitor 原生壳再补。
 
 ## 11. 风险与注意
@@ -182,4 +212,5 @@ VidLearn AI 目前是「本地/服务器部署 + 桌面浏览器」的个人视�
 
 - 前端：`apps/web/src/App.tsx`（视图/详情）、`apps/web/src/api.ts`（API 客户端）、`apps/web/src/styles.css`（断点）、`apps/web/index.html`（manifest/SW 注册入口）。
 - 后端入口：`apps/main.py`（注册 router）；认证：`apps/core/auth_gate.py`；任务：`apps/core/jobs.py`、`apps/core/tasks.py`、`apps/api_s3.py`；存储建表：`apps/storage/db.py`。
+- 平台登录态：`apps/api_s2.py`（现有凭证接口）、`apps/core/credentials.py`（CredentialProvider）、`apps/core/douyin_cdp.py`（抖音浏览器/CDP，扫码复用）、新增 `apps/api_login_qr.py`（B站官方扫码 + 抖音服务器浏览器二维码转发）。
 - 部署：`deploy/nginx.conf.example`、`deploy/` 下脚本与文档，新增 HTTPS/DuckDNS 步骤。
