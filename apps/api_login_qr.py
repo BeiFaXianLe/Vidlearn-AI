@@ -89,3 +89,44 @@ async def bilibili_qr_status(key: str, request: Request) -> dict:
         except Exception as e:  # noqa: BLE001
             return {"ok": False, "status": "pending", "message": f"保存登录态失败: {str(e)[:120]}"}
     return {"ok": True, "status": st["status"], "message": st["message"]}
+
+
+# ---------------- 抖音扫码（服务器浏览器二维码转发） ----------------
+def _douyin_profile(request: Request) -> str:
+    from pathlib import Path
+    st = request.app.state.settings
+    d = (st.douyin_profile_dir or "").strip()
+    return str(Path(d) if d else Path(st.data_root) / "browsers" / "douyin")
+
+
+@router.post("/douyin/qr")
+def douyin_qr(request: Request) -> dict:
+    from apps.core import douyin_qr
+    try:
+        r = douyin_qr.start(_douyin_profile(request))
+        return {"ok": True, "session": r["session"], "image_data_url": r["image_data_url"]}
+    except douyin_qr.DouyinQRUnavailable as e:
+        return {"ok": False, "code": "no_browser", "message": str(e)[:160]}
+
+
+@router.get("/douyin/qr/status")
+def douyin_qr_status(session: str, request: Request) -> dict:
+    if not session:
+        raise HTTPException(status_code=400, detail="缺少 session")
+    from apps.core import douyin_qr
+    s = douyin_qr.status(session)
+    if s["status"] == "success" and s.get("cookie"):
+        from apps.core.credentials import FileCredentialProvider
+        prov = FileCredentialProvider(request.app.state.settings.data_root / "credentials")
+        try:
+            prov.set("douyin", s["cookie"])
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "status": "pending", "message": f"保存登录态失败: {str(e)[:120]}"}
+    return {"ok": True, "status": s["status"], "message": s["message"]}
+
+
+@router.post("/douyin/qr/cancel")
+def douyin_qr_cancel(session: str) -> dict:
+    from apps.core import douyin_qr
+    douyin_qr.cancel(session)
+    return {"ok": True}
