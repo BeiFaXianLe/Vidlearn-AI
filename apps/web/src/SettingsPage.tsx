@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "./api";
+import { enablePush, disablePush } from "./push";
 
 /**
  * 设置页：身份认证门户 + 个人职业档案。
@@ -39,6 +40,9 @@ export default function SettingsPage({ show }: { show: (m: string) => void }) {
   const [profile, setProfile] = useState<Profile>({ career: "", tags: [], goal: "", industry: "" });
   const [careerTags, setCareerTags] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
+  const [pushBusy, setPushBusy] = useState(false);
+  const [pushOn, setPushOn] = useState(false);
+  const [pushNote, setPushNote] = useState("");
 
   async function loadCreds() {
     for (const c of CHANNELS) {
@@ -152,6 +156,32 @@ export default function SettingsPage({ show }: { show: (m: string) => void }) {
 
   const connected = (id: string) => cred[id]?.status === "valid";
 
+  async function togglePush() {
+    setPushBusy(true);
+    setPushNote("");
+    try {
+      if (pushOn) {
+        await disablePush();
+        setPushOn(false);
+        setPushNote("已关闭通知");
+      } else {
+        const r = await enablePush();
+        if (r === "granted") {
+          setPushOn(true);
+          setPushNote("已开启，任务完成会通知你");
+        } else if (r === "denied") {
+          setPushNote("浏览器拒绝了通知权限，已降级为打开 App 查看进度");
+        } else {
+          setPushNote("当前环境不支持推送（需 HTTPS 且从桌面图标打开）");
+        }
+      }
+    } catch (e: any) {
+      setPushNote("操作失败: " + (e?.message || e));
+    } finally {
+      setPushBusy(false);
+    }
+  }
+
   return (
     <div className="setpage">
       <div className="sethead">
@@ -263,6 +293,16 @@ export default function SettingsPage({ show }: { show: (m: string) => void }) {
                   )}
                 </div>
               ))}
+              <div className="act-row" style={{ marginTop: 16, borderTop: "1px solid #eef1f7", paddingTop: 16 }}>
+                <b style={{ fontSize: 13 }}>🔔 任务完成通知</b>
+                <button className="btn" disabled={pushBusy} onClick={togglePush}>
+                  {pushBusy ? "处理中…" : pushOn ? "关闭通知" : "开启通知"}
+                </button>
+                {pushNote && <span className="foot-note">{pushNote}</span>}
+              </div>
+              <p className="foot-note">
+                开启后，视频生成完成/失败会推送到本机。需在 HTTPS 且从桌面图标打开的 PWA 下使用。
+              </p>
             </section>
           )}
 

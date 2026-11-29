@@ -102,6 +102,27 @@ export const api = {
   async getTask(taskId: string) {
     return j<any>(await fetch(`${BASE}/api/tasks/${taskId}`));
   },
+  async pushPublicKey(): Promise<{ ok: boolean; publicKey: string }> {
+    return j(await fetch(`${BASE}/api/push/public-key`));
+  },
+  async pushSubscribe(endpoint: string, p256dh: string, auth: string, ua?: string) {
+    return j<any>(
+      await fetch(`${BASE}/api/push/subscribe`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ endpoint, keys: { p256dh, auth }, ua }),
+      })
+    );
+  },
+  async pushUnsubscribe(endpoint: string) {
+    return j<any>(
+      await fetch(`${BASE}/api/push/unsubscribe`, {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ endpoint }),
+      })
+    );
+  },
   async runAsr(videoId: string) {
     return j<any>(
       await fetch(`${BASE}/api/asr`, {
