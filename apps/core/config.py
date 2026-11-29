@@ -123,6 +123,11 @@ class Settings(BaseSettings):
     llm_api_key: str = ""
     llm_model: str = "deepseek-chat"
 
+    # Web Push（VAPID）：任务完成通知
+    vapid_public_key: str = ""
+    vapid_private_key: str = ""
+    vapid_subject: str = "mailto:admin@example.com"
+
     @field_validator("data_root")
     @classmethod
     def _abs(cls, v: Path) -> Path:

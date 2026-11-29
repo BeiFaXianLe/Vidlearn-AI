@@ -26,6 +26,12 @@ async def lifespan(app: FastAPI):
     app.state.db = init_db(settings.data_root / "database" / "vidlearn.db")
     app.state.db_lock = threading.RLock()
     app.state.jobs = JobStore(conn=app.state.db, db_lock=app.state.db_lock)
+    # Web Push 通知服务（任务完成时触发；未配置 VAPID 时静默不发）
+    from apps.core.push import PushService
+    app.state.push = PushService(app.state.db, app.state.db_lock,
+                                 public_key=settings.vapid_public_key,
+                                 private_key=settings.vapid_private_key,
+                                 subject=settings.vapid_subject)
     # 下载并发闸门（默认 1 路；可用 VIDLEARN_DOWNLOAD_CONCURRENCY 调整）
     import asyncio as _asyncio
     app.state.download_sem = _asyncio.Semaphore(max(1, settings.download_concurrency))
@@ -62,6 +68,7 @@ from apps.api_v2_ext import router as v2_ext_router  # noqa: E402
 from apps.api_s9_calibrate import router as s9_router  # noqa: E402
 from apps.api_s10_settings import router as s10_router  # noqa: E402
 from apps.api_s11_docs import router as s11_docs_router  # noqa: E402
+from apps.api_push import router as push_router  # noqa: E402
 
 app.include_router(s2_router)
 app.include_router(s3_router)
@@ -74,6 +81,7 @@ app.include_router(v2_ext_router)
 app.include_router(s9_router)
 app.include_router(s10_router)
 app.include_router(s11_docs_router)
+app.include_router(push_router)
 
 
 @app.get("/api/health")
