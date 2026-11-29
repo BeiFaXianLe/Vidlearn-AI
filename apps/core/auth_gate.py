@@ -91,7 +91,8 @@ def login_submit(username: str = Form(""), password: str = Form("")):
     user, pwd, _ = _cfg()
     if username == user and password == pwd:
         resp = RedirectResponse("/", status_code=303)
-        resp.set_cookie(COOKIE, _token(), httponly=True, samesite="lax", max_age=7 * 24 * 3600, path="/")
+        resp.set_cookie(COOKIE, _token(), httponly=True, samesite="lax",
+                        secure=True, max_age=30 * 24 * 3600, path="/")
         return resp
     return RedirectResponse("/login?error=1", status_code=303)
 
