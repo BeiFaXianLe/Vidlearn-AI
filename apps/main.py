@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 
 from apps.core.config import check_environment, load_settings
 from apps.core.logging_setup import get_logger, setup_logging
@@ -89,18 +89,59 @@ def health() -> dict:
 
 
 # ---- 前端静态资源（构建产物 apps/web/dist；存在才挂载）----
+import os as _os  # noqa: E402
 from pathlib import Path as _Path  # noqa: E402
 
-_WEB_DIST = _Path(__file__).resolve().parent / "web" / "dist"
-if _WEB_DIST.exists():
-    from fastapi.responses import FileResponse
-    from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse  # noqa: E402
+from fastapi.staticfiles import StaticFiles  # noqa: E402
 
-    app.mount("/assets", StaticFiles(directory=str(_WEB_DIST / "assets")), name="assets")
+_DEFAULT_WEB_DIST = _Path(__file__).resolve().parent / "web" / "dist"
 
-    @app.get("/")
-    def index() -> FileResponse:
-        return FileResponse(str(_WEB_DIST / "index.html"))
+
+def _web_dist() -> _Path:
+    """前端构建产物目录；可用 VIDLEARN_WEB_DIST 覆盖（测试/自定义部署）。"""
+    override = _os.environ.get("VIDLEARN_WEB_DIST")
+    return _Path(override) if override else _DEFAULT_WEB_DIST
+
+
+if _DEFAULT_WEB_DIST.exists():
+    app.mount("/assets", StaticFiles(directory=str(_DEFAULT_WEB_DIST / "assets")), name="assets")
+
+
+@app.get("/")
+def index() -> FileResponse:
+    f = _web_dist() / "index.html"
+    if not f.exists():
+        raise HTTPException(status_code=404, detail="前端尚未构建")
+    return FileResponse(str(f))
+
+
+# ---- PWA 静态资源（manifest / service worker / icons），需在鉴权门放开 ----
+@app.get("/manifest.webmanifest")
+def pwa_manifest() -> FileResponse:
+    f = _web_dist() / "manifest.webmanifest"
+    if not f.exists():
+        raise HTTPException(status_code=404, detail="manifest 不存在")
+    return FileResponse(str(f), media_type="application/manifest+json")
+
+
+@app.get("/sw.js")
+def pwa_service_worker() -> FileResponse:
+    f = _web_dist() / "sw.js"
+    if not f.exists():
+        raise HTTPException(status_code=404, detail="sw.js 不存在")
+    return FileResponse(str(f), media_type="text/javascript",
+                        headers={"Service-Worker-Allowed": "/"})
+
+
+@app.get("/icons/{name}")
+def pwa_icon(name: str) -> FileResponse:
+    if "/" in name or "\\" in name or ".." in name:
+        raise HTTPException(status_code=404, detail="not found")
+    f = _web_dist() / "icons" / name
+    if not f.exists():
+        raise HTTPException(status_code=404, detail="not found")
+    return FileResponse(str(f))
 
 # ---- server-side login gate (optional, enabled by VIDLEARN_AUTH_USER/PASS) ----
 try:

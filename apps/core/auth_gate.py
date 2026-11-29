@@ -64,7 +64,8 @@ class AuthGate(BaseHTTPMiddleware):
         if not user or not pwd:
             return await call_next(request)
         path = request.url.path
-        if path == "/login" or path.startswith("/assets") or path == "/api/health":
+        if (path == "/login" or path.startswith("/assets") or path == "/api/health"
+                or path in ("/manifest.webmanifest", "/sw.js") or path.startswith("/icons")):
             return await call_next(request)
         if request.cookies.get(COOKIE) == _token():
             return await call_next(request)
