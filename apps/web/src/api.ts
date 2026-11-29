@@ -123,6 +123,12 @@ export const api = {
       })
     );
   },
+  async biliQr(): Promise<{ ok: boolean; key: string; url: string; image_data_url: string; message?: string }> {
+    return j(await fetch(`${BASE}/api/login/bilibili/qr`));
+  },
+  async biliQrStatus(key: string): Promise<{ ok: boolean; status: string; message: string }> {
+    return j(await fetch(`${BASE}/api/login/bilibili/qr/status?key=${encodeURIComponent(key)}`));
+  },
   async runAsr(videoId: string) {
     return j<any>(
       await fetch(`${BASE}/api/asr`, {

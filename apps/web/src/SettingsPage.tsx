@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { enablePush, disablePush } from "./push";
 
@@ -43,6 +43,18 @@ export default function SettingsPage({ show }: { show: (m: string) => void }) {
   const [pushBusy, setPushBusy] = useState(false);
   const [pushOn, setPushOn] = useState(false);
   const [pushNote, setPushNote] = useState("");
+  const [qrOpen, setQrOpen] = useState(false);
+  const [qrImg, setQrImg] = useState("");
+  const [qrMsg, setQrMsg] = useState("");
+  const qrTimer = useRef<number | null>(null);
+  const stopQrPoll = () => {
+    if (qrTimer.current) {
+      window.clearInterval(qrTimer.current);
+      qrTimer.current = null;
+    }
+  };
+
+  useEffect(() => () => stopQrPoll(), []);
 
   async function loadCreds() {
     for (const c of CHANNELS) {
@@ -156,6 +168,44 @@ export default function SettingsPage({ show }: { show: (m: string) => void }) {
 
   const connected = (id: string) => cred[id]?.status === "valid";
 
+  async function startBiliQr() {
+    stopQrPoll();
+    setQrMsg("正在获取二维码…");
+    setQrOpen(true);
+    try {
+      const r = await api.biliQr();
+      if (!r.ok) {
+        setQrImg("");
+        setQrMsg(r.message || "获取二维码失败");
+        return;
+      }
+      setQrImg(r.image_data_url);
+      setQrMsg("请用 B站 App 扫码");
+      qrTimer.current = window.setInterval(async () => {
+        try {
+          const s = await api.biliQrStatus(r.key);
+          if (s.status === "success") {
+            stopQrPoll();
+            setQrOpen(false);
+            setQrImg("");
+            show("B站登录已更新");
+            loadCreds();
+          } else if (s.status === "expired") {
+            stopQrPoll();
+            setQrMsg("二维码已过期，请重新获取");
+          } else {
+            setQrMsg(s.message || "等待扫码");
+          }
+        } catch {
+          /* ignore */
+        }
+      }, 2000);
+    } catch (e: any) {
+      setQrImg("");
+      setQrMsg("获取失败: " + (e?.message || e));
+    }
+  }
+
   async function togglePush() {
     setPushBusy(true);
     setPushNote("");
@@ -268,6 +318,11 @@ export default function SettingsPage({ show }: { show: (m: string) => void }) {
                       onClick={() => verifyCookie(c.id)}>
                       {pending[c.id] === "verify" ? "检测中…" : "检测登录"}
                     </button>
+                    {c.id === "bilibili" && (
+                      <button className="btn soft" disabled={!!pending[c.id]} onClick={startBiliQr}>
+                        扫码更新
+                      </button>
+                    )}
                     {c.id === "douyin" && (
                       <>
                         <button className="btn" disabled={!!pending[c.id]} onClick={douyinLogin}>
@@ -368,6 +423,23 @@ export default function SettingsPage({ show }: { show: (m: string) => void }) {
           )}
         </div>
       </div>
+
+      {qrOpen && (
+        <div className="pastemask" onClick={() => { stopQrPoll(); setQrOpen(false); }}>
+          <div className="pastebox" onClick={(e) => e.stopPropagation()} style={{ textAlign: "center" }}>
+            <h3>B站扫码登录</h3>
+            <p className="pastehint">{qrMsg}</p>
+            {qrImg && (
+              <img src={qrImg} alt="B站登录二维码"
+                style={{ width: 200, height: 200, margin: "8px auto", display: "block" }} />
+            )}
+            <div className="pasteacts">
+              <button className="btn" onClick={() => { stopQrPoll(); setQrOpen(false); }}>关闭</button>
+              <button className="btn primary" onClick={startBiliQr}>重新获取</button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
