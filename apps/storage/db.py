@@ -9,7 +9,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 SCHEMA_SQL = """
 PRAGMA foreign_keys = ON;
@@ -256,6 +256,21 @@ CREATE INDEX IF NOT EXISTS idx_documents_sha ON documents(sha256);
 """
 
 
+SCHEMA_V9_SQL = """
+PRAGMA foreign_keys = ON;
+
+-- Web Push 订阅（任务完成通知）。endpoint 唯一，重复订阅覆盖更新。
+CREATE TABLE IF NOT EXISTS push_subscriptions (
+    id         TEXT PRIMARY KEY,
+    endpoint   TEXT NOT NULL UNIQUE,
+    p256dh     TEXT NOT NULL,
+    auth       TEXT NOT NULL,
+    ua         TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+"""
+
+
 def connect(db_path: Path) -> sqlite3.Connection:
     db_path.parent.mkdir(parents=True, exist_ok=True)
     # FastAPI 的同步路由在线程池执行，连接需允许跨线程；并发写入用锁保护
@@ -316,6 +331,9 @@ def migrate(conn: sqlite3.Connection) -> int:
     if ver < 8:
         conn.executescript(SCHEMA_V8_SQL)
         ver = 8
+    if ver < 9:
+        conn.executescript(SCHEMA_V9_SQL)
+        ver = 9
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     conn.commit()
     return SCHEMA_VERSION

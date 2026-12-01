@@ -102,6 +102,42 @@ export const api = {
   async getTask(taskId: string) {
     return j<any>(await fetch(`${BASE}/api/tasks/${taskId}`));
   },
+  async pushPublicKey(): Promise<{ ok: boolean; publicKey: string }> {
+    return j(await fetch(`${BASE}/api/push/public-key`));
+  },
+  async pushSubscribe(endpoint: string, p256dh: string, auth: string, ua?: string) {
+    return j<any>(
+      await fetch(`${BASE}/api/push/subscribe`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ endpoint, keys: { p256dh, auth }, ua }),
+      })
+    );
+  },
+  async pushUnsubscribe(endpoint: string) {
+    return j<any>(
+      await fetch(`${BASE}/api/push/unsubscribe`, {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ endpoint }),
+      })
+    );
+  },
+  async biliQr(): Promise<{ ok: boolean; key: string; url: string; image_data_url: string; message?: string }> {
+    return j(await fetch(`${BASE}/api/login/bilibili/qr`));
+  },
+  async biliQrStatus(key: string): Promise<{ ok: boolean; status: string; message: string }> {
+    return j(await fetch(`${BASE}/api/login/bilibili/qr/status?key=${encodeURIComponent(key)}`));
+  },
+  async douyinQr(): Promise<{ ok: boolean; session?: string; image_data_url?: string; code?: string; message?: string }> {
+    return j(await fetch(`${BASE}/api/login/douyin/qr`, { method: "POST" }));
+  },
+  async douyinQrStatus(session: string): Promise<{ ok: boolean; status: string; message: string }> {
+    return j(await fetch(`${BASE}/api/login/douyin/qr/status?session=${encodeURIComponent(session)}`));
+  },
+  async douyinQrCancel(session: string) {
+    return j<any>(await fetch(`${BASE}/api/login/douyin/qr/cancel?session=${encodeURIComponent(session)}`, { method: "POST" }));
+  },
   async runAsr(videoId: string) {
     return j<any>(
       await fetch(`${BASE}/api/asr`, {

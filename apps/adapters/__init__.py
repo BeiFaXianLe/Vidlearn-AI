@@ -32,7 +32,8 @@ def resolve_adapter(source: str, *, yt_dlp: str = "yt-dlp", ffprobe: str = "ffpr
     bili_transport 控制 B站 的获取通道（auto/ytdlp/api），见 apps/adapters/bili_transport.py。
     """
     s = (source or "").strip()
-    if "bilibili.com" in s or s.upper().startswith("BV") or "/video/BV" in s:
+    if ("bilibili.com" in s or "b23.tv" in s or "bili2233.cn" in s
+            or s.upper().startswith("BV") or "/video/BV" in s):
         return BilibiliAdapter(yt_dlp_path=yt_dlp, ffprobe=ffprobe,
                                cookie_provider=cookie_provider,
                                cookie_tmp_dir=cookie_tmp_dir,

@@ -17,6 +17,10 @@ dependencies = [
     "pypinyin>=0.53",
     # 抖音浏览器解析通道（Playwright；使用本机 Chrome/Edge 或 playwright install chromium）
     "playwright>=1.44",
+    # Web Push（任务完成通知）
+    "pywebpush>=2.0",
+    # 登录二维码（B站扫码，SVG 无需 Pillow）
+    "qrcode>=8.0",
 ]
 
 [project.optional-dependencies]

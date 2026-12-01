@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "./api";
+import { enablePush, disablePush } from "./push";
 
 /**
  * 设置页：身份认证门户 + 个人职业档案。
@@ -39,6 +40,22 @@ export default function SettingsPage({ show }: { show: (m: string) => void }) {
   const [profile, setProfile] = useState<Profile>({ career: "", tags: [], goal: "", industry: "" });
   const [careerTags, setCareerTags] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
+  const [pushBusy, setPushBusy] = useState(false);
+  const [pushOn, setPushOn] = useState(false);
+  const [pushNote, setPushNote] = useState("");
+  const [qrOpen, setQrOpen] = useState(false);
+  const [qrImg, setQrImg] = useState("");
+  const [qrMsg, setQrMsg] = useState("");
+  const [qrKind, setQrKind] = useState<"bilibili" | "douyin">("bilibili");
+  const qrTimer = useRef<number | null>(null);
+  const stopQrPoll = () => {
+    if (qrTimer.current) {
+      window.clearInterval(qrTimer.current);
+      qrTimer.current = null;
+    }
+  };
+
+  useEffect(() => () => stopQrPoll(), []);
 
   async function loadCreds() {
     for (const c of CHANNELS) {
@@ -152,6 +169,90 @@ export default function SettingsPage({ show }: { show: (m: string) => void }) {
 
   const connected = (id: string) => cred[id]?.status === "valid";
 
+  async function startQr(kind: "bilibili" | "douyin") {
+    stopQrPoll();
+    setQrKind(kind);
+    setQrImg("");
+    setQrMsg("正在获取二维码…");
+    setQrOpen(true);
+    try {
+      if (kind === "bilibili") {
+        const r = await api.biliQr();
+        if (!r.ok) {
+          setQrMsg(r.message || "获取二维码失败");
+          return;
+        }
+        setQrImg(r.image_data_url);
+        setQrMsg("请用 B站 App 扫码");
+        qrTimer.current = window.setInterval(async () => {
+          try {
+            const s = await api.biliQrStatus(r.key);
+            if (s.status === "success") {
+              stopQrPoll(); setQrOpen(false); setQrImg("");
+              show("B站登录已更新"); loadCreds();
+            } else if (s.status === "expired") {
+              stopQrPoll(); setQrMsg("二维码已过期，请点击「重新获取」");
+            } else {
+              setQrMsg(s.message || "等待扫码");
+            }
+          } catch { /* ignore */ }
+        }, 2000);
+      } else {
+        const r = await api.douyinQr();
+        if (!r.ok) {
+          setQrMsg(r.code === "no_browser"
+            ? "服务器没有可用的浏览器，请到电脑端更新抖音登录"
+            : (r.message || "获取二维码失败"));
+          return;
+        }
+        setQrImg(r.image_data_url);
+        setQrMsg("请用抖音 App 扫码");
+        qrTimer.current = window.setInterval(async () => {
+          try {
+            const s = await api.douyinQrStatus(r.session);
+            if (s.status === "success") {
+              stopQrPoll(); setQrOpen(false); setQrImg("");
+              show("抖音登录已更新"); loadCreds();
+            } else if (s.status === "expired" || s.status === "error") {
+              stopQrPoll(); setQrMsg("二维码已失效，请点击「重新获取」");
+            } else {
+              setQrMsg(s.message || "等待扫码");
+            }
+          } catch { /* ignore */ }
+        }, 2000);
+      }
+    } catch (e: any) {
+      setQrImg("");
+      setQrMsg("获取失败: " + (e?.message || e));
+    }
+  }
+
+  async function togglePush() {
+    setPushBusy(true);
+    setPushNote("");
+    try {
+      if (pushOn) {
+        await disablePush();
+        setPushOn(false);
+        setPushNote("已关闭通知");
+      } else {
+        const r = await enablePush();
+        if (r === "granted") {
+          setPushOn(true);
+          setPushNote("已开启，任务完成会通知你");
+        } else if (r === "denied") {
+          setPushNote("浏览器拒绝了通知权限，已降级为打开 App 查看进度");
+        } else {
+          setPushNote("当前环境不支持推送（需 HTTPS 且从桌面图标打开）");
+        }
+      }
+    } catch (e: any) {
+      setPushNote("操作失败: " + (e?.message || e));
+    } finally {
+      setPushBusy(false);
+    }
+  }
+
   return (
     <div className="setpage">
       <div className="sethead">
@@ -238,6 +339,16 @@ export default function SettingsPage({ show }: { show: (m: string) => void }) {
                       onClick={() => verifyCookie(c.id)}>
                       {pending[c.id] === "verify" ? "检测中…" : "检测登录"}
                     </button>
+                    {c.id === "bilibili" && (
+                      <button className="btn soft" disabled={!!pending[c.id]} onClick={() => startQr("bilibili")}>
+                        扫码更新
+                      </button>
+                    )}
+                    {c.id === "douyin" && (
+                      <button className="btn soft" onClick={() => startQr("douyin")}>
+                        手机扫码
+                      </button>
+                    )}
                     {c.id === "douyin" && (
                       <>
                         <button className="btn" disabled={!!pending[c.id]} onClick={douyinLogin}>
@@ -263,6 +374,16 @@ export default function SettingsPage({ show }: { show: (m: string) => void }) {
                   )}
                 </div>
               ))}
+              <div className="act-row" style={{ marginTop: 16, borderTop: "1px solid #eef1f7", paddingTop: 16 }}>
+                <b style={{ fontSize: 13 }}>🔔 任务完成通知</b>
+                <button className="btn" disabled={pushBusy} onClick={togglePush}>
+                  {pushBusy ? "处理中…" : pushOn ? "关闭通知" : "开启通知"}
+                </button>
+                {pushNote && <span className="foot-note">{pushNote}</span>}
+              </div>
+              <p className="foot-note">
+                开启后，视频生成完成/失败会推送到本机。需在 HTTPS 且从桌面图标打开的 PWA 下使用。
+              </p>
             </section>
           )}
 
@@ -328,6 +449,23 @@ export default function SettingsPage({ show }: { show: (m: string) => void }) {
           )}
         </div>
       </div>
+
+      {qrOpen && (
+        <div className="pastemask" onClick={() => { stopQrPoll(); setQrOpen(false); }}>
+          <div className="pastebox" onClick={(e) => e.stopPropagation()} style={{ textAlign: "center" }}>
+            <h3>{qrKind === "bilibili" ? "B站扫码登录" : "抖音扫码登录"}</h3>
+            <p className="pastehint">{qrMsg}</p>
+            {qrImg && (
+              <img src={qrImg} alt="登录二维码"
+                style={{ width: 200, height: 200, margin: "8px auto", display: "block" }} />
+            )}
+            <div className="pasteacts">
+              <button className="btn" onClick={() => { stopQrPoll(); setQrOpen(false); }}>关闭</button>
+              <button className="btn primary" onClick={() => startQr(qrKind)}>重新获取</button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

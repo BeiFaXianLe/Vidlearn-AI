@@ -1,15 +1,37 @@
-# VidLearn AI — Nginx 反向代理示例
+# VidLearn AI — Nginx 反向代理示例（HTTP + HTTPS）
 # 放到 /etc/nginx/sites-available/vidlearn 并软链到 sites-enabled
 # 注意：/api/videos/{id}/qa 是 SSE 流式接口，必须关闭缓冲
+# HTTPS 证书：用 certbot --nginx 自动签发并改写本文件（见 deploy/HTTPS_DUCKDNS.md）
 
 upstream vidlearn_app {
     server 127.0.0.1:8000;
     keepalive 16;
 }
 
+# ---- HTTP：仅用于 ACME 校验与跳转 HTTPS ----
 server {
     listen 80;
-    server_name vidlearn.example.com;   # 改成你的域名
+    server_name vidlearn.example.com;   # 改成你的 DuckDNS 域名，如 vidlearn-xxx.duckdns.org
+
+    # certbot / ACME 校验目录
+    location /.well-known/acme-challenge/ {
+        root /var/www/html;
+    }
+
+    location / {
+        return 301 https://$host$request_uri;
+    }
+}
+
+# ---- HTTPS：手机/PWA 访问入口 ----
+server {
+    listen 443 ssl;
+    http2 on;
+    server_name vidlearn.example.com;   # 改成你的 DuckDNS 域名
+
+    # certbot 申请后会自动写入这两行（或手动指向）
+    ssl_certificate     /etc/letsencrypt/live/vidlearn.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/vidlearn.example.com/privkey.pem;
 
     # 大文件上传（本地视频/字幕）
     client_max_body_size 8G;
