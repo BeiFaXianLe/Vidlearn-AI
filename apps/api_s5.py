@@ -26,8 +26,10 @@ def _svc(request: Request):
         )
         llm = OpenAICompatibleLLM(cfg)
         st.llm = llm
+    # 把 db_lock 交给服务：读写自动加锁，LLM 调用落在锁外（不再冻结全局 DB）
     return AnalysisService(VideoRepo(db), SegmentRepo(db), SummaryRepo(db),
-                           ChapterRepo(db), KnowledgePointRepo(db), llm)
+                           ChapterRepo(db), KnowledgePointRepo(db), llm,
+                           lock=st.db_lock)
 
 
 class SumIn(BaseModel):
@@ -55,12 +57,11 @@ async def summary(body: SumIn, request: Request):
     except Exception:
         profile = None
     try:
-        with st.db_lock:
-            s = await _svc(request).summarize(body.video_id, mode=body.mode,
-                                              caption_id=body.caption_id,
-                                              content_scope=body.content_scope,
-                                              model=st.settings.llm_model,
-                                              profile=profile)
+        s = await _svc(request).summarize(body.video_id, mode=body.mode,
+                                          caption_id=body.caption_id,
+                                          content_scope=body.content_scope,
+                                          model=st.settings.llm_model,
+                                          profile=profile)
         return {"ok": True, "summary": {"id": s["id"], "mode": s["mode"],
                                         "content": s["content"], "scope": s["content_scope"]}}
     except ValueError as e:
@@ -73,10 +74,9 @@ async def summary(body: SumIn, request: Request):
 async def chapters(body: ChapIn, request: Request):
     st = request.app.state
     try:
-        with st.db_lock:
-            chs = await _svc(request).build_chapters(body.video_id,
-                                                     caption_id=body.caption_id,
-                                                     model=st.settings.llm_model)
+        chs = await _svc(request).build_chapters(body.video_id,
+                                                 caption_id=body.caption_id,
+                                                 model=st.settings.llm_model)
         return {"ok": True, "chapters": chs}
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -88,10 +88,9 @@ async def chapters(body: ChapIn, request: Request):
 async def points(body: ChapIn, request: Request):
     st = request.app.state
     try:
-        with st.db_lock:
-            pts = await _svc(request).build_points(body.video_id,
-                                                   caption_id=body.caption_id,
-                                                   model=st.settings.llm_model)
+        pts = await _svc(request).build_points(body.video_id,
+                                               caption_id=body.caption_id,
+                                               model=st.settings.llm_model)
         return {"ok": True, "knowledge_points": pts}
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))

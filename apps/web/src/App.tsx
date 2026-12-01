@@ -1418,6 +1418,8 @@ function ImportModal({ onClose, onDone, show }: { onClose: () => void; onDone: (
   const [maxHeight, setMaxHeight] = useState<number | "">("");
   const [autoAsr, setAutoAsr] = useState(true);
   const [autoPunct, setAutoPunct] = useState(true);
+  const [autoSummary, setAutoSummary] = useState(true);
+  const [autoCalibrate, setAutoCalibrate] = useState(true);
   const [bg, setBg] = useState(true);
   const [advOpen, setAdvOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -1594,6 +1596,8 @@ function ImportModal({ onClose, onDone, show }: { onClose: () => void; onDone: (
         max_height: maxHeight === "" ? undefined : maxHeight,
         auto_asr: autoAsr,
         auto_punctuate: autoPunct,
+        auto_summary: autoSummary,
+        auto_calibrate: autoCalibrate,
         allow_over_threshold: force,
       };
       const r = await api.intakeBatch(list, opts);
@@ -1721,6 +1725,8 @@ function ImportModal({ onClose, onDone, show }: { onClose: () => void; onDone: (
             <label className="im-check"><input type="checkbox" checked={bg} disabled={busy} onChange={(e) => setBg(e.target.checked)} /> 后台执行（可离开页面）</label>
             <label className="im-check"><input type="checkbox" checked={autoAsr} disabled={busy} onChange={(e) => setAutoAsr(e.target.checked)} /> 无字幕时自动用本地 faster-whisper 识别</label>
             <label className="im-check"><input type="checkbox" checked={autoPunct} disabled={busy} onChange={(e) => setAutoPunct(e.target.checked)} /> 自动补标点（云端 AI，仅发送字幕文本）</label>
+            <label className="im-check"><input type="checkbox" checked={autoSummary} disabled={busy} onChange={(e) => setAutoSummary(e.target.checked)} /> 自动生成 AI 总结</label>
+            <label className="im-check"><input type="checkbox" checked={autoCalibrate} disabled={busy} onChange={(e) => setAutoCalibrate(e.target.checked)} /> 自动校准字幕</label>
 
             <div className="im-divider">从 B站收藏夹导入</div>
             <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>

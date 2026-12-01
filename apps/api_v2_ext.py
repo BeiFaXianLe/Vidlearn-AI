@@ -165,6 +165,8 @@ class BatchIn(BaseModel):
     max_height: int | None = None
     auto_asr: bool = True
     auto_punctuate: bool = True
+    auto_summary: bool = True
+    auto_calibrate: bool = True
     allow_over_threshold: bool = False
 
 
@@ -192,7 +194,9 @@ async def intake_batch(body: BatchIn, request: Request):
     job_ids = []
     for src in sources:
         payload = IntakeIn(source=src, max_height=body.max_height,
-                           auto_asr=body.auto_asr, auto_punctuate=body.auto_punctuate)
+                           auto_asr=body.auto_asr, auto_punctuate=body.auto_punctuate,
+                           auto_summary=body.auto_summary,
+                           auto_calibrate=body.auto_calibrate)
         jid = st.jobs.create(stage="排队中", payload=payload.model_dump())
         asyncio.create_task(_run_intake(request.app, jid, payload))
         job_ids.append(jid)

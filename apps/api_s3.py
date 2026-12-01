@@ -41,6 +41,8 @@ class IntakeIn(BaseModel):
     also_subtitles: bool = True
     auto_asr: bool = True          # 无平台/内嵌字幕时自动本地 ASR 兜底
     auto_punctuate: bool = True    # ASR 字幕自动补标点（需 LLM Key）
+    auto_summary: bool = True      # 入库后自动生成 AI 总结
+    auto_calibrate: bool = True    # 入库后自动校准字幕（术语/同音/对齐）
 
 
 async def _run_punctuate(app, video_id: str) -> dict:
@@ -346,6 +348,21 @@ async def _run_intake(app, job_id: str, body: IntakeIn):
                 caption_info = {"source": "asr_punct", "cues": punct_info["cues"],
                                 "punctuated": punct_info.get("changed")}
 
+        # 5) 自动富化：校准字幕 + 生成 AI 总结（可用设置关闭；失败不影响导入）
+        result_enrich = {"summary": "off", "calibrate": "off"}
+        if st.settings.enrich_on_import:
+            from apps.core.enrich import ensure_enriched
+
+            def _enrich_progress(stage: str, pct: int) -> None:
+                # 阶段内 0-100 映射到 92-96，给「完成」（100）留出余地
+                _set_job(app, job_id, stage=stage,
+                         progress=92 + min(4, max(0, int(pct)) * 4 // 100))
+
+            await _checkpoint(app, job_id)
+            result_enrich = await ensure_enriched(
+                app, video["id"], do_summary=body.auto_summary,
+                do_calibrate=body.auto_calibrate, progress=_enrich_progress)
+
         _set_job(app, job_id, stage="完成", progress=100, status="done", result={
             "video": {"id": video["id"], "title": video["title"],
                       "duration_ms": video["duration_ms"]},
@@ -353,6 +370,7 @@ async def _run_intake(app, job_id: str, body: IntakeIn):
                       "vcodec": res.vcodec, "sha256": res.sha256},
             "integrity": {"verdict": rep.verdict, "reasons": rep.reasons},
             "captions": caption_info,
+            "enrich": result_enrich,
         })
     except TaskCancelled:
         _set_job(app, job_id, status="cancelled", stage="已取消")
