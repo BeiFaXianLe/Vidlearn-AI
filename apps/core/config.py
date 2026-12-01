@@ -113,6 +113,13 @@ class Settings(BaseSettings):
     download_timeout_sec: int = 3600
     download_stall_timeout_sec: int = 120   # 下载“无字节增长”多久判为假死并重连
 
+    # 自动富化：导入/导出时自动校准字幕 + 生成 AI 总结（免手动点击）
+    enrich_on_import: bool = True
+    enrich_on_export: bool = True
+    enrich_concurrency: int = 1             # 同时富化的视频数（1=串行，避免批量导入打爆 LLM）
+    # 导出富化的总体超时（秒）：超过即放弃本次富化、照常导出，避免长视频/慢 LLM 挂住请求
+    enrich_export_timeout_sec: int = 60
+
     # 字幕安全阈值（S0 实测：末条不得超过视频时长 + 容差）
     subtitle_duration_tolerance_ms: int = 2000
     # 字幕重取轮数：B站 每次返回的字幕分片随机，需要多轮取样挑最完整的

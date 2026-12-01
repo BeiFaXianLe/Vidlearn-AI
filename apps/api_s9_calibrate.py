@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
@@ -13,7 +12,6 @@ from apps.storage import (
     CaptionChangeRepo,
     CaptionQCRepo,
     GlossaryRepo,
-    MediaAssetRepo,
     SegmentRepo,
     SettingsRepo,
     SourceCaptionRepo,
@@ -189,71 +187,27 @@ async def calibrate_video(video_id: str, body: CalibrateIn, request: Request):
 
 
 async def _run_calibrate(app, job_id: str, payload: dict) -> None:
+    """任务壳：只做 job 状态流转，业务全在 apps.core.calibrate_flow.run_calibration。"""
     st = app.state
-    db = st.db
     video_id = payload["video_id"]
     try:
-        from apps.core.calibrate import calibrate
-        from apps.core.intake import CaptionIntake, SOURCE_PRIORITY
-
-        with st.db_lock:
-            vrepo, crepo, srepo = _repos(db)
-            vmd = vrepo.get(video_id)
-            cap = None
-            if payload.get("caption_id"):
-                cap = next((t for t in crepo.for_video(video_id) if t["id"] == payload["caption_id"]), None)
-            if not cap:
-                cap = CaptionIntake(vrepo, crepo, srepo).choose_primary(video_id)
-            if not cap:
-                st.jobs.fail(job_id, {"code": "no_caption", "message": "无字幕轨",
-                                      "hint": "该视频还没有任何字幕轨，请先运行 ASR 或导入字幕后再校准。",
-                                      "retryable": False})
-                return
-            cues = srepo.for_video(video_id, cap["id"])
-            terms = GlossaryRepo(db).resolved_terms(video_id)
-            media_path = None
-            for a in MediaAssetRepo(db).for_video(video_id):
-                if a.get("asset_type") == "original_media" and Path(a["storage_path"]).exists():
-                    media_path = Path(a["storage_path"])
-                    break
-
-        llm = None
-        if payload.get("do_llm") and st.settings.llm_api_key:
-            from apps.core.ai import LLMConfig, OpenAICompatibleLLM
-            llm = getattr(st, "llm", None) or OpenAICompatibleLLM(LLMConfig(
-                base_url=st.settings.llm_base_url, api_key=st.settings.llm_api_key,
-                model=st.settings.llm_model))
-            st.llm = llm
+        from apps.core.calibrate_flow import NoCaptionError, run_calibration
 
         def progress(stage, pct):
             st.jobs.update(job_id, stage=stage, progress=min(95, int(pct)))
 
-        st.jobs.update(job_id, stage="校准中", progress=5)
-        res = await calibrate(
-            cues, terms=terms, llm=llm,
-            media_path=media_path, ffmpeg=st.settings.ffmpeg_path,
-            duration_ms=vmd.get("duration_ms") if vmd else None,
-            do_pinyin=True, do_llm=bool(llm), do_align=payload.get("do_align", True),
-            progress=progress)
+        try:
+            result = await run_calibration(
+                app, video_id, caption_id=payload.get("caption_id"),
+                do_llm=bool(payload.get("do_llm")), do_align=payload.get("do_align", True),
+                progress=progress)
+        except NoCaptionError:
+            st.jobs.fail(job_id, {"code": "no_caption", "message": "无字幕轨",
+                                  "hint": "该视频还没有任何字幕轨，请先运行 ASR 或导入字幕后再校准。",
+                                  "retryable": False})
+            return
 
-        with st.db_lock:
-            new_cap = CaptionIntake(vrepo, crepo, srepo).add_track(
-                video_id=video_id, source_type="asr_corrected", language=cap.get("language") or "zh",
-                cues=res.cues, is_ai_generated=True,
-                completeness=cap.get("completeness_status") or "complete", fmt="json")
-            n_changes = CaptionChangeRepo(db).add_many(video_id, new_cap["id"], res.changes)
-            CaptionQCRepo(db).save(video_id, cap["id"], res.qc_before.get("score", 0), res.qc_before)
-            CaptionQCRepo(db).save(video_id, new_cap["id"], res.qc_after.get("score", 0), res.qc_after)
-            # 设为该视频首选字幕
-            SettingsRepo(db).set(f"preferred_caption:{video_id}", new_cap["id"])
-            vrepo.update_status(video_id, transcript_status="complete")
-
-        st.jobs.update(job_id, status="done", stage="完成", progress=100, result={
-            "caption_id": new_cap["id"], "changes": n_changes,
-            "qc_before": res.qc_before.get("score"), "qc_after": res.qc_after.get("score"),
-            "llm_used": res.llm_used, "align_used": res.align_used,
-            "dropped_llm": res.dropped_llm,
-        })
+        st.jobs.update(job_id, status="done", stage="完成", progress=100, result=result)
     except Exception as e:  # noqa: BLE001
         from apps.adapters._util import tail
         log.exception("校准任务异常 id=%s video=%s", job_id, video_id)

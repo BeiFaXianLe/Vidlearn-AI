@@ -1,8 +1,12 @@
-"""S5 分析编排：从字幕生成摘要/章节/知识点并入库。"""
+"""S5 分析编排：从字幕生成摘要/章节/知识点并入库。
+
+锁纪律：DB 读、DB 写各自加锁，**LLM 调用必须在锁外**（否则一次分析会冻结全局 DB）。
+"""
 from __future__ import annotations
 
 import hashlib
 import json
+from contextlib import nullcontext
 
 from apps.core import ai
 from apps.core.logging_setup import get_logger
@@ -19,13 +23,19 @@ def transcript_hash(cues: list[dict]) -> str:
 
 class AnalysisService:
     def __init__(self, vrepo: VideoRepo, srepo: SegmentRepo, sumrepo: SummaryRepo,
-                 chrepo: ChapterRepo, krepo: KnowledgePointRepo, llm):
+                 chrepo: ChapterRepo, krepo: KnowledgePointRepo, llm, lock=None):
         self.videos = vrepo
         self.segments = srepo
         self.summaries = sumrepo
         self.chapters = chrepo
         self.points = krepo
         self.llm = llm
+        # 可选 DB 锁：传入后读写自动加锁；None 表示调用方自己管锁（旧用法）
+        self.lock = lock
+
+    def _guard(self):
+        """DB 读/写用的上下文；LLM 调用必须放在它之外。"""
+        return self.lock if self.lock is not None else nullcontext()
 
     def _cues(self, video_id: str, caption_id: str | None) -> list[dict]:
         return self.segments.for_video(video_id, caption_id)
@@ -33,11 +43,12 @@ class AnalysisService:
     async def summarize(self, video_id: str, *, mode: str = "quick",
                         caption_id: str | None = None, content_scope: str = "unknown",
                         model: str = "", profile: dict | None = None) -> dict:
-        cues = self._cues(video_id, caption_id)
-        if not cues:
-            raise ValueError("没有可用字幕，无法生成总结")
+        with self._guard():
+            cues = self._cues(video_id, caption_id)
+            if not cues:
+                raise ValueError("没有可用字幕，无法生成总结")
+            title = self.videos.get(video_id)["title"]
         ctx = ai.build_transcript_context(cues)
-        title = self.videos.get(video_id)["title"]
 
         # 有职业档案时才要求模型给「职业发展建议」
         career = (profile or {}).get("career") or ""
@@ -67,39 +78,46 @@ class AnalysisService:
         data["content_scope"] = content_scope  # 以系统判定为准，不信模型
         if not has_profile:
             data.pop("career_advice", None)
-        s = self.summaries.add(video_id=video_id, mode=mode, content=data,
-                               content_scope=content_scope, model=model, provider="llm",
-                               prompt_version="v2" if has_profile else "v1",
-                               transcript_hash=transcript_hash(cues),
-                               plain_text=data.get("one_liner"))
-        return s
+        with self._guard():
+            return self.summaries.add(video_id=video_id, mode=mode, content=data,
+                                      content_scope=content_scope, model=model,
+                                      provider="llm",
+                                      prompt_version="v2" if has_profile else "v1",
+                                      transcript_hash=transcript_hash(cues),
+                                      plain_text=data.get("one_liner"))
 
     async def build_chapters(self, video_id: str, *, caption_id: str | None = None,
                              model: str = "") -> list[dict]:
-        cues = self._cues(video_id, caption_id)
-        if not cues:
-            raise ValueError("没有可用字幕，无法生成章节")
+        with self._guard():
+            cues = self._cues(video_id, caption_id)
+            if not cues:
+                raise ValueError("没有可用字幕，无法生成章节")
+            title = self.videos.get(video_id)["title"]
         ctx = ai.build_transcript_context(cues)
-        user = (f"视频标题：{self.videos.get(video_id)['title']}\n字幕：\n{ctx}\n\n"
+        user = (f"视频标题：{title}\n字幕：\n{ctx}\n\n"
                 '请输出 {"chapters":[{"title":"","start_ms":0,"end_ms":0,"summary":""}]}，'
                 "start_ms/end_ms 必须来自字幕里的真实时间戳。")
         data = await self.llm.complete_json(ai.SYSTEM_CHAPTERS, user, ai.CHAPTERS_SCHEMA)
         chs = ai.normalize_timestamps(data.get("chapters") or [], None, cues)
         chs = [c for c in chs if c.get("title")]
-        self.chapters.replace_for_video(video_id, chs)
-        return self.chapters.for_video(video_id)
+        with self._guard():
+            self.chapters.replace_for_video(video_id, chs)
+            return self.chapters.for_video(video_id)
 
     async def build_points(self, video_id: str, *, caption_id: str | None = None,
                            model: str = "") -> list[dict]:
-        cues = self._cues(video_id, caption_id)
-        if not cues:
-            raise ValueError("没有可用字幕，无法生成知识点")
+        with self._guard():
+            cues = self._cues(video_id, caption_id)
+            if not cues:
+                raise ValueError("没有可用字幕，无法生成知识点")
+            title = self.videos.get(video_id)["title"]
         ctx = ai.build_transcript_context(cues)
-        user = (f"视频标题：{self.videos.get(video_id)['title']}\n字幕：\n{ctx}\n\n"
+        user = (f"视频标题：{title}\n字幕：\n{ctx}\n\n"
                 '请输出 {"knowledge_points":[{"title":"","content":"","start_ms":0}]}，'
                 "start_ms 若给必须来自字幕真实时间戳，否则不要给。")
         data = await self.llm.complete_json(ai.SYSTEM_POINTS, user, ai.POINTS_SCHEMA)
         pts = ai.normalize_timestamps(data.get("knowledge_points") or [], None, cues)
         pts = [p for p in pts if p.get("title")]
-        self.points.replace_for_video(video_id, pts)
-        return self.points.for_video(video_id)
+        with self._guard():
+            self.points.replace_for_video(video_id, pts)
+            return self.points.for_video(video_id)
