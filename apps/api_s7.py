@@ -124,11 +124,13 @@ async def export_markdown(video_id: str, request: Request):
         raise HTTPException(status_code=404, detail="视频不存在")
     # 导出前自动富化：先校准字幕、再补 AI 总结（失败不影响导出，仍照常拼 markdown）
     if st.settings.enrich_on_export:
-        from apps.core.enrich import ensure_enriched
+        from apps.core.enrich import auto_summary_enabled, ensure_enriched
         # 总体超时：长视频/慢 LLM 下不挂住导出，超时放弃本次富化、照常导出
         try:
             await asyncio.wait_for(
-                ensure_enriched(request.app, video_id, do_summary=True, do_calibrate=True),
+                ensure_enriched(request.app, video_id,
+                                do_summary=auto_summary_enabled(request.app),
+                                do_calibrate=True),
                 timeout=st.settings.enrich_export_timeout_sec)
         except asyncio.TimeoutError:
             log.warning("导出富化超时(%ss) video=%s，跳过富化照常导出",
