@@ -16,6 +16,7 @@ log = get_logger("settings-api")
 
 # app_settings 里的键名
 KEY_PROFILE = "user_profile"
+KEY_AUTO_SUMMARY = "auto_summary_enabled"
 
 # 职业标签（前端一键选择，也可自由输入）
 CAREER_TAGS = [
@@ -74,3 +75,21 @@ def put_profile(body: ProfileIn, request: Request):
     _repo(request).set(KEY_PROFILE, json.dumps(payload, ensure_ascii=False))
     log.info("已保存职业档案: career=%s tags=%d", payload["career"] or "-", len(tags))
     return {"ok": True, "profile": payload}
+
+
+class AutoSummaryIn(BaseModel):
+    enabled: bool = True
+
+
+@router.get("/settings/auto-summary")
+def get_auto_summary(request: Request):
+    """费用提醒：是否允许导入/导出时自动生成 AI 总结（默认允许）。"""
+    return {"ok": True, "enabled": _repo(request).get(KEY_AUTO_SUMMARY, "1") != "0"}
+
+
+@router.put("/settings/auto-summary")
+def put_auto_summary(body: AutoSummaryIn, request: Request):
+    """关闭后导入/导出不再自动调 AI 总结；手动「生成总结」按钮不受影响。"""
+    _repo(request).set(KEY_AUTO_SUMMARY, "1" if body.enabled else "0")
+    log.info("费用提醒：自动生成 AI 总结已%s", "开启" if body.enabled else "关闭")
+    return {"ok": True, "enabled": body.enabled}

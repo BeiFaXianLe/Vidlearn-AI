@@ -1530,6 +1530,7 @@ function ImportModal({ onClose, onDone, show }: { onClose: () => void; onDone: (
   const [autoAsr, setAutoAsr] = useState(true);
   const [autoPunct, setAutoPunct] = useState(true);
   const [autoSummary, setAutoSummary] = useState(true);
+  const [autoSummaryAllowed, setAutoSummaryAllowed] = useState(true);
   const [autoCalibrate, setAutoCalibrate] = useState(true);
   const [bg, setBg] = useState(true);
   const [advOpen, setAdvOpen] = useState(false);
@@ -1561,6 +1562,13 @@ function ImportModal({ onClose, onDone, show }: { onClose: () => void; onDone: (
   const totalMB = files.reduce((a, f) => a + f.size, 0) / 1024 / 1024;
   const docTotalMB = docFiles.reduce((a, f) => a + f.size, 0) / 1024 / 1024;
   const docRef = useRef<HTMLInputElement>(null);
+
+  // 费用提醒开关：设置页关掉后，这里不再提供自动生成总结
+  useEffect(() => {
+    api.getAutoSummary()
+      .then((r) => { if (r?.ok) setAutoSummaryAllowed(!!r.enabled); })
+      .catch(() => {});
+  }, []);
 
   async function loadFavFolders() {
     setFavLoading(true);
@@ -1836,7 +1844,7 @@ function ImportModal({ onClose, onDone, show }: { onClose: () => void; onDone: (
             <label className="im-check"><input type="checkbox" checked={bg} disabled={busy} onChange={(e) => setBg(e.target.checked)} /> 后台执行（可离开页面）</label>
             <label className="im-check"><input type="checkbox" checked={autoAsr} disabled={busy} onChange={(e) => setAutoAsr(e.target.checked)} /> 无字幕时自动用本地 faster-whisper 识别</label>
             <label className="im-check"><input type="checkbox" checked={autoPunct} disabled={busy} onChange={(e) => setAutoPunct(e.target.checked)} /> 自动补标点（云端 AI，仅发送字幕文本）</label>
-            <label className="im-check"><input type="checkbox" checked={autoSummary} disabled={busy} onChange={(e) => setAutoSummary(e.target.checked)} /> 自动生成 AI 总结</label>
+            <label className="im-check"><input type="checkbox" checked={autoSummary && autoSummaryAllowed} disabled={busy || !autoSummaryAllowed} onChange={(e) => setAutoSummary(e.target.checked)} /> 自动生成 AI 总结{!autoSummaryAllowed && "（已在设置·费用提醒中关闭）"}</label>
             <label className="im-check"><input type="checkbox" checked={autoCalibrate} disabled={busy} onChange={(e) => setAutoCalibrate(e.target.checked)} /> 自动校准字幕</label>
 
             <div className="im-divider">从 B站收藏夹导入</div>
