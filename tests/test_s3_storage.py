@@ -94,5 +94,17 @@ def test_upsert_is_idempotent(repos):
     assert v2["title"] == "B"
 
 
+def test_list_same_second_orders_newest_added_first(repos):
+    """批量导入并发入库时多条视频同一秒，仍须按添加先后倒序（T-56）。"""
+    vrepo, *_ = repos
+    ids = [vrepo.upsert(platform="local", platform_video_id=f"same-sec-{i}",
+                        title=f"第{i}个添加")["id"] for i in range(1, 4)]
+    vrepo.conn.execute("UPDATE videos SET created_at='2026-01-01 00:00:00'")
+    vrepo.conn.commit()
+    want = list(reversed(ids))
+    assert [v["id"] for v in vrepo.list_with_size(limit=10)] == want
+    assert [v["id"] for v in vrepo.list(limit=10)] == want
+
+
 def test_source_priority_order():
     assert SOURCE_PRIORITY["bilibili_human"] < SOURCE_PRIORITY["bilibili_ai"] < SOURCE_PRIORITY["asr"]
