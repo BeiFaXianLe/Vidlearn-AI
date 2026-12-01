@@ -25,6 +25,18 @@ SKIP_EXISTS = "skipped:exists"
 SKIP_NO_LLM = "skipped:no_llm"
 SKIP_NO_CAPTION = "skipped:no_caption"
 
+# 「费用提醒」开关（app_settings 键）：关闭后导入/导出不再自动生成 AI 总结，手动生成仍可用
+KEY_AUTO_SUMMARY = "auto_summary_enabled"
+
+
+def auto_summary_enabled(app) -> bool:
+    """读费用提醒开关；读不到按开启处理，开关坏了不阻断导入/导出。"""
+    try:
+        with app.state.db_lock:
+            return SettingsRepo(app.state.db).get(KEY_AUTO_SUMMARY, "1") != "0"
+    except Exception:  # noqa: BLE001
+        return True
+
 
 def _short(e: BaseException) -> str:
     """失败原因压成一行短文本，塞进任务结果里给前端/日志看。"""

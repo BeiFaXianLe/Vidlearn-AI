@@ -497,3 +497,44 @@ def test_export_timeout_does_not_break_export(client, monkeypatch):
 
     assert r.status_code == 200
     assert "自动富化测试" in r.text
+
+
+# ---------------- 费用提醒：全局关闭自动生成总结 ----------------
+def test_auto_summary_setting_roundtrip(client):
+    assert client.get("/api/settings/auto-summary").json()["enabled"] is True   # 默认开启
+
+    r = client.put("/api/settings/auto-summary", json={"enabled": False})
+    assert r.json()["enabled"] is False
+    assert client.get("/api/settings/auto-summary").json()["enabled"] is False
+
+    assert client.put("/api/settings/auto-summary", json={"enabled": True}).json()["enabled"] is True
+
+
+async def test_intake_cost_switch_off_skips_summary(client, monkeypatch, tmp_path):
+    app = client.app
+    app.state.settings.llm_api_key = "sk-test"
+    app.state.llm = FakeLLM()
+    _install_fake_pipeline(monkeypatch, tmp_path, pid="intake-cost-off")
+    client.put("/api/settings/auto-summary", json={"enabled": False})
+
+    job = await _run_import(app)   # 请求里 auto_summary=True，但全局关闭后应跳过
+
+    assert job["status"] == "done", job
+    assert job["result"]["enrich"] == {"summary": "off", "calibrate": "generated"}
+
+
+def test_export_cost_switch_off_skips_summary(client, monkeypatch):
+    app = client.app
+    vid = _mk_video(app, pid="cost-export-off")
+    calls = []
+
+    async def fake_env(app_, video_id, **kw):
+        calls.append(kw)
+        return {"summary": "off", "calibrate": "generated"}
+
+    monkeypatch.setattr("apps.core.enrich.ensure_enriched", fake_env)
+    client.put("/api/settings/auto-summary", json={"enabled": False})
+    r = client.get(f"/api/videos/{vid}/export.md")
+
+    assert r.status_code == 200
+    assert calls == [{"do_summary": False, "do_calibrate": True}]

@@ -283,6 +283,17 @@ export const api = {
       body: JSON.stringify(profile),
     }));
   },
+  // ---- 应用设置：费用提醒 ----
+  async getAutoSummary() {
+    return j<any>(await fetch(`${BASE}/api/settings/auto-summary`));
+  },
+  async saveAutoSummary(enabled: boolean) {
+    return j<any>(await fetch(`${BASE}/api/settings/auto-summary`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled }),
+    }));
+  },
   // ---- B站收藏夹（登录态批量导入） ----
   async biliFavFolders() {
     return j<any>(await fetch(`${BASE}/api/bilibili/fav/folders`));
