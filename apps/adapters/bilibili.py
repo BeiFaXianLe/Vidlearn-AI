@@ -154,7 +154,8 @@ class BilibiliAdapter:
 
     # ---------- 基础 ----------
     async def can_handle(self, url: str) -> bool:
-        return "bilibili.com" in url or bool(BV_RE.search(url))
+        return ("bilibili.com" in url or "b23.tv" in url
+                or "bili2233.cn" in url or bool(BV_RE.search(url)))
 
     def _cookie_header(self) -> str | None:
         if not self._cookies:
@@ -203,12 +204,33 @@ class BilibiliAdapter:
                 pass
         return n
 
+    # ---------- 短链解析 ----------
+    async def _canonical_url(self, url: str) -> str:
+        """把 b23.tv / bili2233.cn 短链解析成含 BV 的规范地址。
+
+        短链本身不含 BV，yt-dlp/API 通道需要 BV 号；先跟随重定向拿到
+        bilibili.com/video/BV... 规范地址。解析失败则原样返回，由通道兜底。
+        """
+        if ("b23.tv" not in url and "bili2233.cn" not in url) or BV_RE.search(url):
+            return url
+        try:
+            import httpx
+            async with httpx.AsyncClient(follow_redirects=True, timeout=10) as c:
+                r = await c.get(url, headers={"User-Agent": "Mozilla/5.0"})
+                final = str(r.url)
+                if BV_RE.search(final):
+                    log.info("短链解析: %s -> %s", url[:60], final[:80])
+                    return final
+        except Exception as e:  # noqa: BLE001
+            log.warning("短链解析失败 %s: %s", url[:60], str(e)[:120])
+        return url
+
     # ---------- 探测 / 下载（委托给 transport） ----------
     async def probe(self, url: str) -> VideoMeta:
-        return await self._run_with_fallback("probe", url)
+        return await self._run_with_fallback("probe", await self._canonical_url(url))
 
     async def fetch_media(self, url: str, opts: FetchOpts) -> MediaResult:
-        return await self._run_with_fallback("fetch_media", url, opts)
+        return await self._run_with_fallback("fetch_media", await self._canonical_url(url), opts)
 
     # ---------- 平台字幕（S2-05） ----------
     async def fetch_subtitles(self, url: str) -> dict:
@@ -222,6 +244,7 @@ class BilibiliAdapter:
         或只有 0~179s 的片段）。因此这里不是「拿到就用」，而是多轮取样后
         **在候选中挑覆盖最完整的**，避免一次随机命中片段就误判为失败。
         """
+        url = await self._canonical_url(url)
         bvid = BV_RE.search(url).group(1) if BV_RE.search(url) else None
         if not bvid:
             return {"tracks": [], "chosen": None, "reason": "无法解析 BV 号"}
