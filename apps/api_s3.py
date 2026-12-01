@@ -351,7 +351,7 @@ async def _run_intake(app, job_id: str, body: IntakeIn):
         # 5) 自动富化：校准字幕 + 生成 AI 总结（可用设置关闭；失败不影响导入）
         result_enrich = {"summary": "off", "calibrate": "off"}
         if st.settings.enrich_on_import:
-            from apps.core.enrich import ensure_enriched
+            from apps.core.enrich import auto_summary_enabled, ensure_enriched
 
             def _enrich_progress(stage: str, pct: int) -> None:
                 # 阶段内 0-100 映射到 92-96，给「完成」（100）留出余地
@@ -360,7 +360,8 @@ async def _run_intake(app, job_id: str, body: IntakeIn):
 
             await _checkpoint(app, job_id)
             result_enrich = await ensure_enriched(
-                app, video["id"], do_summary=body.auto_summary,
+                app, video["id"],
+                do_summary=body.auto_summary and auto_summary_enabled(app),
                 do_calibrate=body.auto_calibrate, progress=_enrich_progress)
 
         _set_job(app, job_id, stage="完成", progress=100, status="done", result={

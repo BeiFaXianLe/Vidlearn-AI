@@ -31,7 +31,7 @@ const CHANNELS = [
 ];
 
 export default function SettingsPage({ show }: { show: (m: string) => void }) {
-  const [section, setSection] = useState<"auth" | "career">("auth");
+  const [section, setSection] = useState<"auth" | "career" | "cost">("auth");
   const [cred, setCred] = useState<Record<string, CredInfo>>({});
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [tab, setTab] = useState<"bilibili" | "douyin">("bilibili");
@@ -40,6 +40,8 @@ export default function SettingsPage({ show }: { show: (m: string) => void }) {
   const [profile, setProfile] = useState<Profile>({ career: "", tags: [], goal: "", industry: "" });
   const [careerTags, setCareerTags] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
+  const [autoSummaryOn, setAutoSummaryOn] = useState(true);
+  const [costBusy, setCostBusy] = useState(false);
   const [pushBusy, setPushBusy] = useState(false);
   const [pushOn, setPushOn] = useState(false);
   const [pushNote, setPushNote] = useState("");
@@ -79,10 +81,33 @@ export default function SettingsPage({ show }: { show: (m: string) => void }) {
       }
     } catch {}
   }
+  async function loadAutoSummary() {
+    try {
+      const r = await api.getAutoSummary();
+      if (r?.ok) setAutoSummaryOn(!!r.enabled);
+    } catch {}
+  }
   useEffect(() => {
     loadCreds();
     loadProfile();
+    loadAutoSummary();
   }, []);
+
+  async function toggleAutoSummary() {
+    const next = !autoSummaryOn;
+    setCostBusy(true);
+    try {
+      const r = await api.saveAutoSummary(next);
+      if (r?.ok) {
+        setAutoSummaryOn(!!r.enabled);
+        show(next ? "已开启：导入/导出会自动生成 AI 总结" : "已关闭：导入/导出不再自动生成 AI 总结");
+      }
+    } catch (e: any) {
+      show("保存失败: " + e.message);
+    } finally {
+      setCostBusy(false);
+    }
+  }
 
   async function saveCookie(pf: "bilibili" | "douyin") {
     const raw = (drafts[pf] || "").trim();
@@ -280,6 +305,13 @@ export default function SettingsPage({ show }: { show: (m: string) => void }) {
             <span>个人职业</span>
             {profile.career ? <i className="mini-dot on" /> : null}
           </button>
+          <button
+            className={"setnav-item" + (section === "cost" ? " active" : "")}
+            onClick={() => setSection("cost")}
+          >
+            <span>费用提醒</span>
+            <i className={"mini-dot" + (autoSummaryOn ? " on" : "")} />
+          </button>
         </nav>
 
         <div className="setmain">
@@ -445,6 +477,34 @@ export default function SettingsPage({ show }: { show: (m: string) => void }) {
                 </button>
                 <span className="muted">只存在本机，不会上传</span>
               </div>
+            </section>
+          )}
+
+          {section === "cost" && (
+            <section aria-labelledby="cost-title">
+              <div className="sec-head">
+                <h2 id="cost-title">费用提醒</h2>
+                <p>自动生成 AI 总结会调用云端 AI，按量计费。这里可以一键关掉它。</p>
+              </div>
+
+              <div className="chan-state">
+                <span className={"status-dot" + (autoSummaryOn ? " on" : "")} />
+                <b>{autoSummaryOn ? "自动生成 AI 总结：已开启" : "自动生成 AI 总结：已关闭"}</b>
+                <span className="muted">
+                  {autoSummaryOn ? "导入视频、导出资料时会自动生成总结" : "导入与导出都不会再自动生成总结"}
+                </span>
+              </div>
+
+              <div className="act-row" style={{ marginTop: 16 }}>
+                <button className="btn primary" disabled={costBusy} onClick={toggleAutoSummary}>
+                  {costBusy ? "保存中…" : autoSummaryOn ? "关闭自动生成" : "开启自动生成"}
+                </button>
+              </div>
+
+              <p className="foot-note">
+                关闭只停止「自动」这一步：视频页的手动「生成总结」按钮仍然可用，字幕校准也不受影响。
+                想省钱时关掉，需要时再手动点一次。
+              </p>
             </section>
           )}
         </div>
