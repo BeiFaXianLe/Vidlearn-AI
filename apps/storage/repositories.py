@@ -60,15 +60,18 @@ class VideoRepo:
         self.conn.commit()
 
     def list(self, limit: int = 100, favorite: bool | None = None) -> list[dict]:
+        # created_at 只有秒级精度，同秒入库靠 rowid（插入顺序）稳定倒序
         if favorite is True:
             cur = self.conn.execute(
-                "SELECT * FROM videos WHERE favorite=1 ORDER BY created_at DESC LIMIT ?", (limit,))
+                "SELECT * FROM videos WHERE favorite=1 ORDER BY created_at DESC, rowid DESC LIMIT ?",
+                (limit,))
         elif favorite is False:
             cur = self.conn.execute(
-                "SELECT * FROM videos WHERE favorite=0 ORDER BY created_at DESC LIMIT ?", (limit,))
+                "SELECT * FROM videos WHERE favorite=0 ORDER BY created_at DESC, rowid DESC LIMIT ?",
+                (limit,))
         else:
             cur = self.conn.execute(
-                "SELECT * FROM videos ORDER BY created_at DESC LIMIT ?", (limit,))
+                "SELECT * FROM videos ORDER BY created_at DESC, rowid DESC LIMIT ?", (limit,))
         return [dict(r) for r in cur.fetchall()]
 
     def list_with_size(self, limit: int = 100, favorite: bool | None = None,
@@ -89,7 +92,7 @@ class VideoRepo:
                  WHERE a.video_id=v.id AND a.asset_type='original_media'),0) AS size_bytes,
                  (SELECT GROUP_CONCAT(collection_id) FROM video_collections vc
                   WHERE vc.video_id=v.id) AS collection_ids
-                FROM videos v {where} ORDER BY v.created_at DESC LIMIT ?"""
+                FROM videos v {where} ORDER BY v.created_at DESC, v.rowid DESC LIMIT ?"""
         params.append(limit)
         rows = self.conn.execute(sql, params).fetchall()
         return [dict(r) for r in rows]
