@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, askQa, fmtSize, fmtTime, mergeCues, type Video, type MediaAsset, type Segment, type Collection } from "./api";
+import { mergeDyPage } from "./douyinFavPaging";
 import SettingsPage from "./SettingsPage";
-import { detectVideoUrl } from "./urlIntake";
 
 function platLabel(p?: string): string {
   return p === "bilibili" ? "B站" : p === "douyin" ? "抖音" : p === "document" ? "文档" : "本地";
@@ -18,10 +18,6 @@ export default function App() {
   const [favCount, setFavCount] = useState(0);
   const [collections, setCollections] = useState<Collection[]>([]);
   const [tasks, setTasks] = useState<any[]>([]);
-  const [clipUrl, setClipUrl] = useState<string>("");
-  const [clipBusy, setClipBusy] = useState(false);
-  const [pasteOpen, setPasteOpen] = useState(false);
-  const [pasteText, setPasteText] = useState("");
 
   const show = (m: string) => {
     setToast(m);
@@ -76,51 +72,6 @@ export default function App() {
     setView({ name: "detail", id });
   };
 
-  // 剪贴板入口：读取→识别→一键生成（读取必须由用户点击触发）
-  const readClipboard = async () => {
-    try {
-      const text = await navigator.clipboard.readText();
-      const hit = detectVideoUrl(text);
-      if (hit) {
-        setClipUrl(hit.url);
-      } else {
-        show("剪贴板里没识别到 B站/抖音视频链接，可手动粘贴");
-        setPasteOpen(true);
-      }
-    } catch {
-      // 权限被拒 / 非安全上下文 → 降级为手动粘贴
-      show("无法读取剪贴板，请手动粘贴链接");
-      setPasteOpen(true);
-    }
-  };
-
-  const generateFromUrl = async (url: string) => {
-    const hit = detectVideoUrl(url);
-    if (!hit) {
-      show("这不是受支持的视频链接");
-      return;
-    }
-    setClipBusy(true);
-    try {
-      const p = await api.probe(hit.url);
-      if (p && p.ok === false) {
-        show("探测失败: " + (p?.error?.message || "未知错误"));
-        return;
-      }
-      await api.intake(hit.url, { auto_asr: true, auto_punctuate: true });
-      show("已提交生成任务，可在「任务」里查看进度");
-      setClipUrl("");
-      setPasteOpen(false);
-      setPasteText("");
-      refresh();
-      loadTasks();
-    } catch (e: any) {
-      show("提交失败: " + (e?.message || e));
-    } finally {
-      setClipBusy(false);
-    }
-  };
-
   // 支持浏览器/鼠标回退键在「详情 ↔ 首页」之间切换
   useEffect(() => {
     window.history.replaceState({ name: "home" }, "");
@@ -135,12 +86,6 @@ export default function App() {
     };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
-  }, []);
-
-  // 深链：?video=<id> 直接打开详情（PWA 通知点击 / 刷新后直达）
-  useEffect(() => {
-    const vid = new URLSearchParams(window.location.search).get("video");
-    if (vid) setView({ name: "detail", id: vid });
   }, []);
 
   return (
@@ -207,43 +152,11 @@ export default function App() {
             工作空间　/　<span>{view.name === "home" ? "视频首页" : view.name === "tasks" ? "任务管理" : view.name === "settings" ? "设置" : "学习工作台"}</span>
           </div>
           <div className="top-actions">
-            <button className="btn" onClick={readClipboard}>📋 剪贴板导入</button>
             <button className="btn primary" onClick={() => setImportOpen(true)}>
               ＋ 导入资料
             </button>
           </div>
         </div>
-
-        {clipUrl && (
-          <div className="clipbar">
-            <span>检测到视频链接：<code>{clipUrl}</code></span>
-            <button className="btn primary" disabled={clipBusy} onClick={() => generateFromUrl(clipUrl)}>
-              {clipBusy ? "提交中…" : "一键生成"}
-            </button>
-            <button className="btn" onClick={() => setClipUrl("")}>忽略</button>
-          </div>
-        )}
-
-        {pasteOpen && (
-          <div className="pastemask" onClick={() => setPasteOpen(false)}>
-            <div className="pastebox" onClick={(e) => e.stopPropagation()}>
-              <h3>粘贴视频链接</h3>
-              <p className="pastehint">支持 B站（b23.tv / bilibili.com）与抖音（v.douyin.com）视频链接。</p>
-              <textarea
-                value={pasteText}
-                onChange={(e) => setPasteText(e.target.value)}
-                placeholder="粘贴 B站 / 抖音 视频链接…"
-                rows={3}
-              />
-              <div className="pasteacts">
-                <button className="btn" onClick={() => setPasteOpen(false)}>取消</button>
-                <button className="btn primary" disabled={clipBusy} onClick={() => generateFromUrl(pasteText)}>
-                  {clipBusy ? "提交中…" : "生成"}
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
 
         {view.name === "home" ? (
           <Home
@@ -269,29 +182,6 @@ export default function App() {
           <Detail id={view.id} onBack={() => window.history.back()} show={show} />
         )}
       </main>
-
-      {/* 移动端底部导航（窄屏显示，桌面隐藏） */}
-      <nav className="mobiletab">
-        <button
-          className={"mtab" + (view.name === "home" && !favMode ? " active" : "")}
-          onClick={() => { setFavMode(false); setView({ name: "home" }); }}
-        >
-          <span className="mi">▦</span>首页
-        </button>
-        <button className={"mtab" + (view.name === "tasks" ? " active" : "")} onClick={openTasks}>
-          <span className="mi">⇅</span>任务
-          {activeTaskCount > 0 && <span className="mcount">{activeTaskCount}</span>}
-        </button>
-        <button
-          className={"mtab" + (view.name === "home" && favMode ? " active" : "")}
-          onClick={() => { setFavMode(true); setView({ name: "home" }); }}
-        >
-          <span className="mi">★</span>收藏
-        </button>
-        <button className={"mtab" + (view.name === "settings" ? " active" : "")} onClick={() => setView({ name: "settings" })}>
-          <span className="mi">⚙</span>我的
-        </button>
-      </nav>
 
       {importOpen && (
         <ImportModal
@@ -1529,9 +1419,6 @@ function ImportModal({ onClose, onDone, show }: { onClose: () => void; onDone: (
   const [maxHeight, setMaxHeight] = useState<number | "">("");
   const [autoAsr, setAutoAsr] = useState(true);
   const [autoPunct, setAutoPunct] = useState(true);
-  const [autoSummary, setAutoSummary] = useState(true);
-  const [autoSummaryAllowed, setAutoSummaryAllowed] = useState(true);
-  const [autoCalibrate, setAutoCalibrate] = useState(true);
   const [bg, setBg] = useState(true);
   const [advOpen, setAdvOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -1562,13 +1449,6 @@ function ImportModal({ onClose, onDone, show }: { onClose: () => void; onDone: (
   const totalMB = files.reduce((a, f) => a + f.size, 0) / 1024 / 1024;
   const docTotalMB = docFiles.reduce((a, f) => a + f.size, 0) / 1024 / 1024;
   const docRef = useRef<HTMLInputElement>(null);
-
-  // 费用提醒开关：设置页关掉后，这里不再提供自动生成总结
-  useEffect(() => {
-    api.getAutoSummary()
-      .then((r) => { if (r?.ok) setAutoSummaryAllowed(!!r.enabled); })
-      .catch(() => {});
-  }, []);
 
   async function loadFavFolders() {
     setFavLoading(true);
@@ -1632,22 +1512,11 @@ function ImportModal({ onClose, onDone, show }: { onClose: () => void; onDone: (
     try {
       const r = await api.douyinFavItems(String(f.id), cursor);
       if (!r.ok) throw new Error(r.error?.message || "读取失败");
-      const fresh: any[] = Array.isArray(r.items) ? r.items : [];
-      setDyItems((prev) => {
-        const base = cursor === 0 ? [] : prev;
-        const seen = new Set(base.map((x) => x.aweme_id));
-        const merged = [...base];
-        for (const it of fresh) {
-          if (it && it.aweme_id && !seen.has(it.aweme_id)) {
-            seen.add(it.aweme_id);
-            merged.push(it);
-          }
-        }
-        return merged;
-      });
-      setDyCursor(cursor === 0 ? (r.cursor || 0) : (r.cursor || cursor + 1));
-      // 空页或无可追加内容视为没有更多，避免「加载更多」原地打转。
-      setDyHasMore(!!r.has_more && fresh.length > 0);
+      // 「加载更多」是分页追加：按 aweme_id 去重，空页/无新条目时收口（逻辑见 douyinFavPaging.ts）
+      const next = mergeDyPage({ items: dyItems, cursor: dyCursor, hasMore: dyHasMore }, r, cursor);
+      setDyItems(next.items);
+      setDyCursor(next.cursor);
+      setDyHasMore(next.hasMore);
     } catch (e: any) {
       show("读取抖音收藏夹内容失败: " + e.message);
     } finally {
@@ -1715,8 +1584,6 @@ function ImportModal({ onClose, onDone, show }: { onClose: () => void; onDone: (
         max_height: maxHeight === "" ? undefined : maxHeight,
         auto_asr: autoAsr,
         auto_punctuate: autoPunct,
-        auto_summary: autoSummary,
-        auto_calibrate: autoCalibrate,
         allow_over_threshold: force,
       };
       const r = await api.intakeBatch(list, opts);
@@ -1844,8 +1711,6 @@ function ImportModal({ onClose, onDone, show }: { onClose: () => void; onDone: (
             <label className="im-check"><input type="checkbox" checked={bg} disabled={busy} onChange={(e) => setBg(e.target.checked)} /> 后台执行（可离开页面）</label>
             <label className="im-check"><input type="checkbox" checked={autoAsr} disabled={busy} onChange={(e) => setAutoAsr(e.target.checked)} /> 无字幕时自动用本地 faster-whisper 识别</label>
             <label className="im-check"><input type="checkbox" checked={autoPunct} disabled={busy} onChange={(e) => setAutoPunct(e.target.checked)} /> 自动补标点（云端 AI，仅发送字幕文本）</label>
-            <label className="im-check"><input type="checkbox" checked={autoSummary && autoSummaryAllowed} disabled={busy || !autoSummaryAllowed} onChange={(e) => setAutoSummary(e.target.checked)} /> 自动生成 AI 总结{!autoSummaryAllowed && "（已在设置·费用提醒中关闭）"}</label>
-            <label className="im-check"><input type="checkbox" checked={autoCalibrate} disabled={busy} onChange={(e) => setAutoCalibrate(e.target.checked)} /> 自动校准字幕</label>
 
             <div className="im-divider">从 B站收藏夹导入</div>
             <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>

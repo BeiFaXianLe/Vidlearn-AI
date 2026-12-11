@@ -209,6 +209,9 @@ class DouyinAdapter:
         """读取某个抖音收藏夹内的视频，返回 aweme_id 对应的视频链接供批量导入复用。
 
         失效（已删除/私密）的视频没有 aweme_id，直接跳过，不产生半成品。
+
+        ``cursor`` 是页码游标（0 起，不透明，原样回传即可）；``count`` 仅为
+        兼容保留字段、**不生效**——抖音该接口的页大小由服务端决定，客户端无法控制。
         """
         if not self._browser_enabled():
             raise AcquireError(
