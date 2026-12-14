@@ -513,6 +513,10 @@ function Detail({ id, onBack, show }: { id: string; onBack: () => void; show: (m
   const [useAlign, setUseAlign] = useState(true);
   const [menuOpen, setMenuOpen] = useState(false);
   const [replaceOpen, setReplaceOpen] = useState(false);
+  const [expandedChapter, setExpandedChapter] = useState<string | null>(null);
+  const [chipsCollapsed, setChipsCollapsed] = useState(false);
+  const [chapterUiLoadedFor, setChapterUiLoadedFor] = useState<string | null>(null);
+  const prevActiveChapterRef = useRef(-1);
 
   async function loadDetail() {
     try {
@@ -544,6 +548,28 @@ function Detail({ id, onBack, show }: { id: string; onBack: () => void; show: (m
   useEffect(() => {
     loadDetail();
   }, [id]);
+
+  useEffect(() => {
+    setChapterUiLoadedFor(null);
+    prevActiveChapterRef.current = -1;
+    try {
+      const raw = localStorage.getItem("chapters-ui:" + id);
+      const saved = raw ? JSON.parse(raw) : null;
+      setExpandedChapter(typeof saved?.expandedChapter === "string" ? saved.expandedChapter : null);
+      setChipsCollapsed(!!saved?.chipsCollapsed);
+    } catch {
+      setExpandedChapter(null);
+      setChipsCollapsed(false);
+    }
+    setChapterUiLoadedFor(id);
+  }, [id]);
+
+  useEffect(() => {
+    if (chapterUiLoadedFor !== id) return;
+    try {
+      localStorage.setItem("chapters-ui:" + id, JSON.stringify({ expandedChapter, chipsCollapsed }));
+    } catch {}
+  }, [id, expandedChapter, chipsCollapsed, chapterUiLoadedFor]);
 
   async function loadQC() {
     try {
@@ -719,10 +745,39 @@ function Detail({ id, onBack, show }: { id: string; onBack: () => void; show: (m
     return idx;
   }, [now, chapterGroups]);
 
+  // 章节折叠：按起始时间作稳定键（章节 id 可能缺失）
+  const chapterKey = (g: any) => String(g.start_ms);
+  const autoChapterKey = activeChapter >= 0 && chapterGroups[activeChapter]
+    ? chapterKey(chapterGroups[activeChapter])
+    : chapterGroups[0] ? chapterKey(chapterGroups[0]) : null;
+  const storedKeyValid = expandedChapter !== null && expandedChapter !== "" && chapterGroups.some((g) => chapterKey(g) === expandedChapter);
+  const visibleExpandedKey = expandedChapter === null || (expandedChapter !== null && expandedChapter !== "" && !storedKeyValid)
+    ? autoChapterKey
+    : expandedChapter;
+  const isChapterOpen = (g: any) => visibleExpandedKey === chapterKey(g);
+
+  const toggleChapter = (g: any) => {
+    setExpandedChapter((prev) => {
+      const current = prev === null ? autoChapterKey : prev;
+      return current === chapterKey(g) ? "" : chapterKey(g);
+    });
+  };
+
+  // 播放进入新章节时，只展开当前章节
+  useEffect(() => {
+    if (chapterUiLoadedFor !== id || activeChapter < 0) return;
+    if (prevActiveChapterRef.current === -1) { prevActiveChapterRef.current = activeChapter; return; }
+    if (prevActiveChapterRef.current !== activeChapter) {
+      prevActiveChapterRef.current = activeChapter;
+      setExpandedChapter(null);
+    }
+  }, [activeChapter, chapterUiLoadedFor, id]);
+
   // 点击章节：跳转视频 + 滚动到对应字幕块
   const jumpChapter = (gi: number) => {
     const g = chapterGroups[gi];
     if (!g) return;
+    setExpandedChapter(chapterKey(g));
     seek(g.start_ms);
     const el = document.getElementById("tsec-" + gi);
     if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -1137,6 +1192,16 @@ function Detail({ id, onBack, show }: { id: string; onBack: () => void; show: (m
                       <button className="btn soft" disabled={!!busy || punctBusy} onClick={() => generateChaptersAndPunct()}>
                         {busy === "chapters" || punctBusy ? <span className="spin" /> : "生成章节"}
                       </button>
+                      {chapterGroups.length > 0 && (
+                        <>
+                          <button className="btn soft" onClick={() => setExpandedChapter(null)} title="只展开当前播放章节">
+                            只看当前章节
+                          </button>
+                          <button className="btn soft" onClick={() => setChipsCollapsed((v) => !v)}>
+                            {chipsCollapsed ? "显示章节标签" : "隐藏章节标签"}
+                          </button>
+                        </>
+                      )}
                       {punctBusy && <span className="meta">{punctStage}</span>}
                       {calibBusy && <span className="meta">{calibStage}</span>}
                       {busy === "chapters" && <span className="meta">生成章节中…</span>}
@@ -1144,7 +1209,7 @@ function Detail({ id, onBack, show }: { id: string; onBack: () => void; show: (m
                   )}
 
                   {/* 章节 chip 行：点击跳转并定位到对应字幕块 */}
-                  {chapterGroups.length > 0 && (
+                  {chapterGroups.length > 0 && !chipsCollapsed && (
                     <div className="chiprow">
                       {chapterGroups.map((g, gi) => (
                         <button
@@ -1173,25 +1238,32 @@ function Detail({ id, onBack, show }: { id: string; onBack: () => void; show: (m
                   {/* 按章节分组展示字幕 */}
                   {chapterGroups.map((g, gi) => (
                     <div key={g.id || gi} id={"tsec-" + gi} className={"tsec" + (activeChapter === gi ? " active" : "")}>
-                      <button className="tsec-head" onClick={() => jumpChapter(gi)}>
-                        <span className="time">{fmtTime(g.start_ms)}</span>
-                        <b>{g.title}</b>
-                        <small className="muted">{g.cues.length} 段</small>
-                      </button>
-                      <div className="tsec-body">
-                        {g.cues.map((p, i) => (
-                          <p
-                            key={p.id || i}
-                            onClick={() => seek(p.start_ms)}
-                            style={{
-                              cursor: "pointer",
-                              color: paragraphs[activePara]?.id === p.id ? "var(--blue)" : undefined,
-                            }}
-                          >
-                            <span className="time">{fmtTime(p.start_ms)}</span> {p.text}
-                          </p>
-                        ))}
+                      <div className="tsec-head">
+                        <button className="tsec-jump" onClick={() => jumpChapter(gi)} title="跳转到本章节">
+                          <span className="time">{fmtTime(g.start_ms)}</span>
+                        </button>
+                        <button className="tsec-toggle" onClick={() => toggleChapter(g)} aria-expanded={isChapterOpen(g)}>
+                          <b>{g.title}</b>
+                          <small className="muted">{g.cues.length} 段</small>
+                          <span className={"chev" + (isChapterOpen(g) ? "" : " closed")} aria-hidden="true">▾</span>
+                        </button>
                       </div>
+                      {isChapterOpen(g) && (
+                        <div className="tsec-body">
+                          {g.cues.map((p, i) => (
+                            <p
+                              key={p.id || i}
+                              onClick={() => seek(p.start_ms)}
+                              style={{
+                                cursor: "pointer",
+                                color: paragraphs[activePara]?.id === p.id ? "var(--blue)" : undefined,
+                              }}
+                            >
+                              <span className="time">{fmtTime(p.start_ms)}</span> {p.text}
+                            </p>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   ))}
 
