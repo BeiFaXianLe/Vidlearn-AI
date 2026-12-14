@@ -16,6 +16,19 @@ from apps.core.asr import (
 )
 
 
+def _asr_model_provisioned() -> bool:
+    """Only run real transcription where the faster-whisper model is present."""
+    try:
+        from apps.core.asr import FasterWhisperASR
+        from apps.core.config import load_settings
+
+        s = load_settings()
+        p = Path(FasterWhisperASR(model_dir=s.asr_model_dir or None).resolve_model(s.asr_model))
+        return p.is_absolute() and (p / "model.bin").exists()
+    except Exception:
+        return False
+
+
 def test_split_with_overlap_covers_and_overlaps():
     audio = np.zeros(16000 * 100, dtype=np.float32)  # 100s
     chunks = split_with_overlap(audio, 16000, segment_sec=30, overlap_sec=2)
@@ -105,6 +118,8 @@ async def test_real_transcribe_tts(tmp_path):
     src = Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "media" / "tts_zh.wav"
     if not src.exists():
         pytest.skip("TTS 样本缺失")
+    if not _asr_model_provisioned():
+        pytest.skip("faster-whisper model not provisioned")
     provider = FasterWhisperASR()
     res = await provider.transcribe(src, ASROpts(model="small", language="zh"))
     assert res.status in ("complete", "partial")
