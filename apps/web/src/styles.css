@@ -93,9 +93,14 @@ button,input,textarea,select{font:inherit}button{cursor:pointer;border:0;backgro
 .chiprow .chip.active{background:var(--blue2);border-color:#dfe4ff;color:var(--blue);font-weight:700}
 .tsec{border:1px solid var(--line);border-radius:11px;margin:11px 0;overflow:hidden;transition:.18s}
 .tsec.active{border-color:#c9d2ff;box-shadow:0 4px 14px #536dfe18}
-.tsec-head{display:flex;align-items:center;gap:10px;padding:11px 13px;background:#f8f9fd;cursor:pointer;width:100%;border:0;text-align:left}
-.tsec-head b{font-size:13.5px;flex:1}
+.tsec-head{display:flex;align-items:center;gap:10px;padding:7px 10px;background:#f8f9fd}
 .tsec-head:hover{background:#eef1ff}
+.tsec-jump{border:0;background:none;padding:2px 3px;cursor:pointer;display:flex;align-items:center}
+.tsec-toggle{display:flex;align-items:center;gap:10px;flex:1;min-width:0;padding:4px 3px;border:0;background:none;cursor:pointer;text-align:left}
+.tsec-toggle b{font-size:13.5px;flex:1;min-width:0}
+.tsec-toggle small{white-space:nowrap}
+.chev{font-size:11px;color:#8b95a7;transition:transform .18s;line-height:1}
+.chev.closed{transform:rotate(-90deg)}
 .tsec-body{padding:2px 14px 10px}
 .tsec-body p{font-size:14px;color:#5f6c84;line-height:2;margin:9px 0}
 
