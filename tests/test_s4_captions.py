@@ -9,6 +9,19 @@ import pytest
 from apps.core.jobs import JobStore
 
 
+def _asr_model_provisioned() -> bool:
+    """Only assert readiness where the faster-whisper model is actually present."""
+    try:
+        from apps.core.asr import FasterWhisperASR
+        from apps.core.config import load_settings
+
+        s = load_settings()
+        p = Path(FasterWhisperASR(model_dir=s.asr_model_dir or None).resolve_model(s.asr_model))
+        return p.is_absolute() and (p / "model.bin").exists()
+    except Exception:
+        return False
+
+
 # ---------------- JobStore ----------------
 def test_job_lifecycle():
     js = JobStore()
@@ -55,6 +68,7 @@ def test_auto_asr_field_default_true():
     assert IntakeIn(source="x", auto_asr=False).auto_asr is False
 
 
+@pytest.mark.skipif(not _asr_model_provisioned(), reason="faster-whisper model not provisioned")
 def test_asr_status_reports_model_readiness():
     from fastapi.testclient import TestClient
     import importlib
