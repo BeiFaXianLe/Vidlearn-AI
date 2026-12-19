@@ -8,24 +8,14 @@
 from __future__ import annotations
 
 import json
-import re
 import time
 import urllib.parse
 from pathlib import Path
 
 from apps.adapters._util import ffprobe_json, run_cmd, sha256_file, tail
 from apps.adapters.base import AcquireError, ErrorCode, FetchOpts, MediaResult, VideoMeta
+from apps.adapters.source_url import detect_platform, is_douyin_article_url, normalize_source
 from apps.core import douyin_browser
-
-DOUYIN_HOST_RE = re.compile(r"(v\.douyin\.com|www\.douyin\.com|douyin\.com)/", re.I)
-_SHARE_URL_RE = re.compile(r"https?://[^\s\"'<>]+")
-# 抖音长文/图文文章页：https://www.douyin.com/article/{id}
-_ARTICLE_URL_RE = re.compile(r"douyin\.com/article/(\d+)", re.I)
-
-
-def is_douyin_article_url(source: str) -> bool:
-    """判断是否为抖音文章（图文/长文）链接。"""
-    return bool(_ARTICLE_URL_RE.search(normalize_douyin_url(source)))
 
 
 def _safe_unlink(p: Path | None, attempts: int = 15) -> None:
@@ -41,12 +31,8 @@ def _safe_unlink(p: Path | None, attempts: int = 15) -> None:
 
 
 def normalize_douyin_url(source: str) -> str:
-    """从分享文案中提取链接（抖音分享常带一段文字 + 短链）。"""
-    s = (source or "").strip()
-    if not _SHARE_URL_RE.search(s):
-        return s
-    m = _SHARE_URL_RE.search(s)
-    return m.group(0) if m else s
+    """从分享文案中提取并规范化链接（保留旧入口，实现统一在 source_url）。"""
+    return normalize_source(source)
 
 
 class DouyinAdapter:
@@ -87,7 +73,7 @@ class DouyinAdapter:
 
     # ---------- 基础 ----------
     async def can_handle(self, url: str) -> bool:
-        return bool(DOUYIN_HOST_RE.search(normalize_douyin_url(url)))
+        return detect_platform(url) == "douyin"
 
     def _cookie_header(self) -> str | None:
         if not self._cookies:
