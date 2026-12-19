@@ -6,6 +6,7 @@ from pathlib import Path
 
 from apps.adapters._util import run_cmd
 from apps.adapters.base import AcquireError, ErrorCode, FetchOpts, MediaResult, VideoAdapter
+from apps.adapters.source_url import normalize_source
 from apps.core.logging_setup import get_logger
 
 log = get_logger("acquire")
@@ -106,6 +107,8 @@ class AcquisitionManager:
                       download_sections: str | None = None,
                       retries: int = 1) -> MediaResult:
         last: AcquireError | None = None
+        # 分享文案先规范成干净链接，保证临时目录/断点续传的 hash 稳定一致
+        source = normalize_source(source)
         # 断点续传：同一来源复用固定工作目录，重试时 yt-dlp 从 .part 继续，
         # 不再每次新建目录 + 失败即删（否则大视频永远下不完）。
         work = self.temp_dir / f"dl_{source_hash(source)}"

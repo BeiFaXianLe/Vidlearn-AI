@@ -20,6 +20,7 @@ from pathlib import Path
 
 from apps.adapters._util import ffprobe_json, run_cmd, sha256_file, tail
 from apps.adapters.base import AcquireError, ErrorCode, FetchOpts, MediaResult, VideoMeta
+from apps.adapters.source_url import BV_RE
 
 # API 用非浏览器 UA：浏览器 UA + 机房 IP 会命中 view 接口风控
 API_UA = "curl/7.81.0"
@@ -35,8 +36,7 @@ PLAYURL_URL = ("https://api.bilibili.com/x/player/playurl?bvid={bvid}&cid={cid}"
 
 def _extract_bvid(url: str) -> str | None:
     """从各种 B站 链接形态里取出 BV 号。"""
-    import re
-    m = re.search(r"(BV[0-9A-Za-z]{10})", url or "")
+    m = BV_RE.search(url or "")
     return m.group(1) if m else None
 
 

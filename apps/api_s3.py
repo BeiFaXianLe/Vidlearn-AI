@@ -9,6 +9,7 @@ from pydantic import BaseModel
 
 from apps.adapters import adapter_from_settings, resolve_adapter
 from apps.adapters.base import AcquireError, ErrorCode
+from apps.adapters.source_url import NormalizedSource
 from apps.core.acquire import AcquisitionManager
 from apps.core.integrity import check_media
 from apps.core.intake import CaptionIntake, MediaIntake
@@ -34,7 +35,7 @@ def _repos(request: Request):
 
 
 class IntakeIn(BaseModel):
-    source: str
+    source: NormalizedSource
     max_height: int | None = None
     download_sections: str | None = None
     purpose: str = "playback"      # playback | asr

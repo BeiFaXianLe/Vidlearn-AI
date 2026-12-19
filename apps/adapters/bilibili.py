@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import re
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -32,11 +31,11 @@ from apps.adapters.base import (
 from apps.adapters.bili_api import ApiTransport
 from apps.adapters.bili_transport import should_fallback
 from apps.adapters.bili_ytdlp import YtDlpTransport
+from apps.adapters.source_url import BV_RE, detect_platform, normalize_source
 from apps.core.logging_setup import get_logger
 
 log = get_logger("bilibili")
 
-BV_RE = re.compile(r"(BV[0-9A-Za-z]{10})")
 # 字幕/收藏等「纯 API」接口用非浏览器 UA：
 # 实测（腾讯云机房 IP）浏览器 UA 请求 view 会被换成 HTML 拦截页，导致字幕功能整体失效。
 API_UA = "curl/7.81.0"
@@ -154,8 +153,7 @@ class BilibiliAdapter:
 
     # ---------- 基础 ----------
     async def can_handle(self, url: str) -> bool:
-        return ("bilibili.com" in url or "b23.tv" in url
-                or "bili2233.cn" in url or bool(BV_RE.search(url)))
+        return detect_platform(url) == "bilibili"
 
     def _cookie_header(self) -> str | None:
         if not self._cookies:
@@ -206,11 +204,13 @@ class BilibiliAdapter:
 
     # ---------- 短链解析 ----------
     async def _canonical_url(self, url: str) -> str:
-        """把 b23.tv / bili2233.cn 短链解析成含 BV 的规范地址。
+        """把分享文案 / 短链收成干净的规范地址。
 
-        短链本身不含 BV，yt-dlp/API 通道需要 BV 号；先跟随重定向拿到
-        bilibili.com/video/BV... 规范地址。解析失败则原样返回，由通道兜底。
+        分享文案先经 normalize_source 提取并规范化；b23.tv / bili2233.cn 短链
+        不含 BV，需再跟随重定向拿到 bilibili.com/video/BV... 规范地址。
+        解析失败则返回已提取的链接，由通道兜底。
         """
+        url = normalize_source(url)
         if ("b23.tv" not in url and "bili2233.cn" not in url) or BV_RE.search(url):
             return url
         try:
@@ -220,7 +220,7 @@ class BilibiliAdapter:
                 final = str(r.url)
                 if BV_RE.search(final):
                     log.info("短链解析: %s -> %s", url[:60], final[:80])
-                    return final
+                    return normalize_source(final)
         except Exception as e:  # noqa: BLE001
             log.warning("短链解析失败 %s: %s", url[:60], str(e)[:120])
         return url
