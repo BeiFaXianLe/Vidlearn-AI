@@ -304,7 +304,8 @@ async def resolve_article(url: str, *, browser_path: str | None = None,
 # 抖音 web 接口（collects/list、collects/video/list）需要 a_bogus 运行时签名，
 # 裸 HTTP 必被 403。这里复用浏览器通道：打开「我的收藏」页面，让真实浏览器
 # 完成签名与风控，再拦截页面自己发出的这两个接口 JSON。
-COLLECT_PAGE_URL = "https://www.douyin.com/user/self?showTab=collect"
+COLLECT_PAGE_URL = ("https://www.douyin.com/user/self?showTab=favorite_collection"
+                    "&showSubTab=favorite_folder")
 _COLLECTS_LIST_API = "collects/list"
 _COLLECTS_VIDEO_API = "collects/video/list"
 # 页码游标的合理上限：超过它的 cursor 视为认不出的游标（如历史 max_cursor 时间戳），
@@ -323,9 +324,9 @@ def _first(d: dict, *keys, default=None):
 
 def _parse_collect_folders(payload: dict) -> list[dict]:
     """解析收藏夹（收藏合集/收藏夹）列表响应。"""
-    infos = _first(payload or {}, "collects_infos", "collects", "data")
+    infos = _first(payload or {}, "collects_list", "collects_infos", "collects", "data")
     if isinstance(infos, dict):          # 少数版本包在 data 下
-        infos = _first(infos, "collects_infos", "collects", default=[])
+        infos = _first(infos, "collects_list", "collects_infos", "collects", default=[])
     folders: list[dict] = []
     for f in (infos or []):
         if not isinstance(f, dict):
@@ -430,8 +431,7 @@ async def fetch_collect_videos(collects_id: str, *, cursor: int = 0, count: int 
     if page_index is None:
         # 认不出的游标不能"猜"成首屏：给空页收口，让前端停止翻页
         return {"items": [], "has_more": False, "cursor": 0}
-    url = (f"https://www.douyin.com/user/self?showTab=collect"
-           f"&collects_id={collects_id}")
+    url = f"{COLLECT_PAGE_URL}&collects_id={collects_id}"
     pages = await _open_collect_videos_pages(
         url, page_index,
         browser_path=browser_path, profile_dir=profile_dir,
