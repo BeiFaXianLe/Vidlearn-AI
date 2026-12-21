@@ -789,7 +789,8 @@ async def _open_collect_videos_pages(page_url: str, need_index: int, *,
                     except Exception:
                         pass
 
-            wait_ticks = max(3, min(10, steps // 10))
+            # 冷启动/慢响应时下一页可能晚于 3s 才到，等待窗口放宽到每 5 步给 1 tick
+            wait_ticks = max(3, min(20, steps // 5))
             max_scrolls = max(need_index + 3, 3)
             # 总时长预算：逐屏滚动是 O(页数)，异常大的页码也不能把浏览器一直占着
             scroll_deadline = time.monotonic() + max(20.0, (timeout_ms / 1000.0) * 2)
