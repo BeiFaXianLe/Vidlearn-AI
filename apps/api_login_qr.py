@@ -17,6 +17,9 @@ router = APIRouter(prefix="/api/login", tags=["login"])
 
 GEN_URL = "https://passport.bilibili.com/x/passport-login/web/qrcode/generate"
 POLL_URL = "https://passport.bilibili.com/x/passport-login/web/qrcode/poll"
+# passport 接口对 python-httpx 默认 UA 返回 HTTP 412 拦截页，需带浏览器 UA
+_HEADERS = {"User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                           "(KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36")}
 _COOKIE_NAMES = ("SESSDATA", "bili_jct", "DedeUserID", "DedeUserID__ckMd5")
 
 
@@ -32,7 +35,7 @@ async def generate_qr() -> dict:
     """向 B站 申请登录二维码。返回 {ok, key, url, message}。"""
     try:
         async with httpx.AsyncClient(timeout=12) as c:
-            r = await c.get(GEN_URL)
+            r = await c.get(GEN_URL, headers=_HEADERS)
             data = r.json()
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "message": f"申请二维码失败: {str(e)[:120]}"}
@@ -46,7 +49,7 @@ async def poll_qr(key: str) -> dict:
     """轮询扫码状态。返回 {status, message, cookie}。"""
     try:
         async with httpx.AsyncClient(timeout=12) as c:
-            r = await c.get(POLL_URL, params={"qrcode_key": key})
+            r = await c.get(POLL_URL, params={"qrcode_key": key}, headers=_HEADERS)
             data = r.json()
             cookies = {n: r.cookies.get(n) for n in _COOKIE_NAMES if r.cookies.get(n)}
     except Exception as e:  # noqa: BLE001
