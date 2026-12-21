@@ -1845,7 +1845,7 @@ function ImportModal({ onClose, onDone, show }: { onClose: () => void; onDone: (
                       <span className="meta" style={{ marginLeft: 8 }}>{fmtTime((it.duration_s || 0) * 1000)}</span>
                     </label>
                   ))}
-                  {favItems.length === 0 && <div className="muted" style={{ padding: "6px 0" }}>该收藏夹为空</div>}
+                  {favItems.length === 0 && <div className="muted" style={{ padding: "6px 0" }}>{favLoading ? "加载中…" : "该收藏夹为空"}</div>}
                 </div>
                 {favHasMore && (
                   <button className="chip" disabled={favLoading} onClick={() => openFolder(activeFolder, favPage + 1)}>
@@ -1898,7 +1898,7 @@ function ImportModal({ onClose, onDone, show }: { onClose: () => void; onDone: (
                       <span className="meta" style={{ marginLeft: 8 }}>{it.author ? it.author + " · " : ""}{fmtTime(it.duration_ms || 0)}</span>
                     </label>
                   ))}
-                  {dyItems.length === 0 && <div className="muted" style={{ padding: "6px 0" }}>该收藏夹为空</div>}
+                  {dyItems.length === 0 && <div className="muted" style={{ padding: "6px 0" }}>{dyLoading ? "加载中…" : "该收藏夹为空"}</div>}
                 </div>
                 {dyHasMore && (
                   <button className="chip" disabled={dyLoading} onClick={() => openDyFolder(dyActiveFolder, dyCursor)}>
