@@ -1516,6 +1516,9 @@ function ImportModal({ onClose, onDone, show }: { onClose: () => void; onDone: (
   const [dySel, setDySel] = useState<string[]>([]);
   const [dyCursor, setDyCursor] = useState(0);
   const [dyHasMore, setDyHasMore] = useState(false);
+  // 切换收藏夹时忽略旧请求的迟到响应，避免覆盖当前收藏夹内容
+  const favReqRef = useRef(0);
+  const dyReqRef = useRef(0);
 
   const sources = text.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
   const totalMB = files.reduce((a, f) => a + f.size, 0) / 1024 / 1024;
@@ -1538,18 +1541,25 @@ function ImportModal({ onClose, onDone, show }: { onClose: () => void; onDone: (
   }
 
   async function openFolder(f: any, page = 1) {
+    const reqId = ++favReqRef.current;
     setActiveFolder(f);
     setFavPage(page);
+    if (page === 1) {
+      setFavItems([]);
+      setFavHasMore(false);
+    }
     setFavLoading(true);
     try {
       const r = await api.biliFavItems(String(f.id), page);
+      if (reqId !== favReqRef.current) return;
       if (!r.ok) throw new Error(r.error?.message || "读取失败");
       setFavItems(page === 1 ? r.items : [...favItems, ...r.items]);
       setFavHasMore(!!r.has_more);
     } catch (e: any) {
+      if (reqId !== favReqRef.current) return;
       show("读取收藏夹内容失败: " + e.message);
     } finally {
-      setFavLoading(false);
+      if (reqId === favReqRef.current) setFavLoading(false);
     }
   }
 
@@ -1579,10 +1589,17 @@ function ImportModal({ onClose, onDone, show }: { onClose: () => void; onDone: (
   }
 
   async function openDyFolder(f: any, cursor = 0) {
+    const reqId = ++dyReqRef.current;
     setDyActiveFolder(f);
+    if (cursor === 0) {
+      setDyItems([]);
+      setDyCursor(0);
+      setDyHasMore(false);
+    }
     setDyLoading(true);
     try {
       const r = await api.douyinFavItems(String(f.id), cursor);
+      if (reqId !== dyReqRef.current) return;
       if (!r.ok) throw new Error(r.error?.message || "读取失败");
       // 「加载更多」是分页追加：按 aweme_id 去重，空页/无新条目时收口（逻辑见 douyinFavPaging.ts）
       const next = mergeDyPage({ items: dyItems, cursor: dyCursor, hasMore: dyHasMore }, r, cursor);
@@ -1590,9 +1607,10 @@ function ImportModal({ onClose, onDone, show }: { onClose: () => void; onDone: (
       setDyCursor(next.cursor);
       setDyHasMore(next.hasMore);
     } catch (e: any) {
+      if (reqId !== dyReqRef.current) return;
       show("读取抖音收藏夹内容失败: " + e.message);
     } finally {
-      setDyLoading(false);
+      if (reqId === dyReqRef.current) setDyLoading(false);
     }
   }
 
@@ -1802,6 +1820,7 @@ function ImportModal({ onClose, onDone, show }: { onClose: () => void; onDone: (
               <div className="chiprow" style={{ marginTop: 8 }}>
                 {favFolders.map((f) => (
                   <button key={f.id} className={"chip" + (activeFolder?.id === f.id ? " active" : "")}
+                    disabled={favLoading}
                     onClick={() => { setFavSel([]); openFolder(f, 1); }}>
                     {f.title} <b>{f.count ?? 0}</b>
                   </button>
@@ -1854,6 +1873,7 @@ function ImportModal({ onClose, onDone, show }: { onClose: () => void; onDone: (
               <div className="chiprow" style={{ marginTop: 8 }}>
                 {dyFolders.map((f) => (
                   <button key={f.id} className={"chip" + (dyActiveFolder?.id === f.id ? " active" : "")}
+                    disabled={dyLoading}
                     onClick={() => { setDySel([]); openDyFolder(f, 0); }}>
                     {f.title} <b>{f.count ?? 0}</b>
                   </button>
