@@ -419,6 +419,92 @@ async def test_fetch_collect_videos_legacy_timestamp_cursor(monkeypatch):
     assert "hit" not in called        # 根本不该打开浏览器
 
 
+# ---------------- 浏览器上下文选择（有 Cookie 时用干净上下文） ----------------
+class _LaunchProbeBrowser:
+    def __init__(self, ctx):
+        self.ctx = ctx
+        self.new_context_kw = None
+        self.closed = False
+
+    async def new_context(self, **kw):
+        self.new_context_kw = kw
+        return self.ctx
+
+    async def close(self):
+        self.closed = True
+
+
+class _LaunchProbeChromium:
+    def __init__(self, ctx):
+        self.ctx = ctx
+        self.launch_calls: list[dict] = []
+        self.persistent_calls: list[tuple] = []
+        self.browsers: list[_LaunchProbeBrowser] = []
+
+    async def launch(self, **kw):
+        self.launch_calls.append(kw)
+        browser = _LaunchProbeBrowser(self.ctx)
+        self.browsers.append(browser)
+        return browser
+
+    async def launch_persistent_context(self, path, **kw):
+        self.persistent_calls.append((path, kw))
+        return self.ctx
+
+
+class _LaunchProbe:
+    def __init__(self, ctx):
+        self.chromium = _LaunchProbeChromium(ctx)
+
+
+@pytest.mark.asyncio
+async def test_launch_browser_context_cookies_use_fresh_context(tmp_path):
+    """有 Cookie 时即使传了 profile_dir，也要用干净上下文（持久 profile 易进验证码页）。"""
+    ctx = object()
+    probe = _LaunchProbe(ctx)
+    profile = tmp_path / "profile"
+    browser, got_ctx = await douyin_browser._launch_browser_context(
+        probe, {"headless": True}, {"locale": "zh-CN"},
+        profile_dir=str(profile), cookies={"sessionid": "abc"})
+    assert probe.chromium.launch_calls == [{"headless": True}]
+    assert probe.chromium.persistent_calls == []
+    assert probe.chromium.browsers == [browser]
+    assert browser.new_context_kw == {"locale": "zh-CN"}
+    assert got_ctx is ctx
+    assert not profile.exists()
+
+
+@pytest.mark.asyncio
+async def test_launch_browser_context_profile_without_cookies(tmp_path):
+    """没有 Cookie 时才回退到持久 profile。"""
+    ctx = object()
+    probe = _LaunchProbe(ctx)
+    profile = tmp_path / "profile"
+    browser, got_ctx = await douyin_browser._launch_browser_context(
+        probe, {"headless": True}, {"locale": "zh-CN"},
+        profile_dir=str(profile), cookies=None)
+    assert probe.chromium.launch_calls == []
+    assert browser is None
+    assert got_ctx is ctx
+    assert profile.is_dir()
+    assert probe.chromium.persistent_calls == [
+        (str(profile), {"headless": True, "locale": "zh-CN"})]
+
+
+@pytest.mark.asyncio
+async def test_launch_browser_context_fresh_without_profile_or_cookies():
+    """既无 Cookie 也无 profile 时用全新的 launch + new_context。"""
+    ctx = object()
+    probe = _LaunchProbe(ctx)
+    browser, got_ctx = await douyin_browser._launch_browser_context(
+        probe, {"headless": True}, {"locale": "zh-CN"})
+    assert len(probe.chromium.launch_calls) == 1
+    assert probe.chromium.persistent_calls == []
+    assert probe.chromium.browsers == [browser]
+    assert browser.new_context_kw == {"locale": "zh-CN"}
+    assert got_ctx is ctx
+
+
 # ---------------- 回放式集成测试（假 Playwright，不启动真实浏览器） ----------------
 class _FakeResp:
     """模拟 Playwright Response：url/request.url/headers/text()。"""
@@ -457,27 +543,19 @@ class _FakePage:
         assert event == "response"
         self.handlers.append(handler)
 
-    def get_by_text(self, text, exact=False):
-        page = self
-
-        class _Locator:
-            def __init__(self):
-                self.first = self
-
-            async def click(self, timeout=None, **kw):
-                if page.click_error:
-                    raise RuntimeError("点击失败")
-                page.clicked_texts.append(text)
-
-        return _Locator()
-
     async def goto(self, url, **kw):
         await self._emit(0)
 
     async def reload(self, **kw):
         await self._emit(0)
 
-    async def evaluate(self, script):
+    async def evaluate(self, script, arg=None):
+        if arg is not None:
+            # 页面内点击收藏夹标题：记录点击文本，不滚动、不触发新批次
+            if self.click_error:
+                raise RuntimeError("点击失败")
+            self.clicked_texts.append(arg)
+            return True
         if self.fail_scroll:
             raise RuntimeError("滚动失败")
         self.scrolls += 1
@@ -517,8 +595,10 @@ class _FakeBrowser:
     def __init__(self, ctx):
         self.ctx = ctx
         self.closed = False
+        self.new_context_calls: list[dict] = []
 
     async def new_context(self, **kw):
+        self.new_context_calls.append(kw)
         return self.ctx
 
     async def close(self):
@@ -531,12 +611,16 @@ def _install_fake_playwright(monkeypatch, *, batches, fail_new_page=False,
     page = _FakePage(batches, fail_scroll=fail_scroll, click_error=click_error)
     ctx = _FakeContext(page, fail_new_page=fail_new_page, close_error=close_error)
     browser = _FakeBrowser(ctx)
+    launches: list[dict] = []
+    persistents: list[tuple] = []
 
     class _Chromium:
         async def launch(self, **kw):
+            launches.append(kw)
             return browser
 
         async def launch_persistent_context(self, path, **kw):
+            persistents.append((path, kw))
             return ctx
 
     class _PW:
@@ -555,7 +639,8 @@ def _install_fake_playwright(monkeypatch, *, batches, fail_new_page=False,
     monkeypatch.setitem(sys.modules, "playwright.async_api", mod)
     monkeypatch.setattr(douyin_browser, "playwright_available", lambda: True)
     monkeypatch.setattr(douyin_browser, "ensure_playwright_temp", lambda: None)
-    return types.SimpleNamespace(page=page, ctx=ctx, browser=browser)
+    return types.SimpleNamespace(page=page, ctx=ctx, browser=browser,
+                                 launches=launches, persistents=persistents)
 
 
 _API = "https://www.douyin.com/aweme/v1/web/collects/video/list/"
@@ -570,6 +655,63 @@ def _folders_payload(*folders):
             for cid, name in folders
         ],
     }
+
+
+@pytest.mark.asyncio
+async def test_fetch_collect_folders_with_cookies_avoids_persistent_profile(
+        monkeypatch, tmp_path):
+    """收藏夹列表：有 Cookie 时走干净上下文，不启动持久 profile。"""
+    folders = _folders_payload(("222", "科技"))
+    fake = _install_fake_playwright(
+        monkeypatch, batches=[[(_COLLECTS_LIST_URL, folders)]])
+    r = await douyin_browser.fetch_collect_folders(
+        profile_dir=str(tmp_path / "profile"),
+        cookies={"sessionid": "abc"}, timeout_ms=300)
+    assert [f["id"] for f in r["folders"]] == ["222"]
+    assert len(fake.launches) == 1
+    assert fake.persistents == []
+    assert fake.browser.new_context_calls == [{
+        "user_agent": douyin_browser.UA,
+        "viewport": {"width": 1280, "height": 900}, "locale": "zh-CN",
+    }]
+
+
+@pytest.mark.asyncio
+async def test_fetch_collect_videos_with_cookies_avoids_persistent_profile(
+        monkeypatch, tmp_path):
+    """收藏夹视频：有 Cookie 时走干净上下文，且仍点击目标收藏夹标题。"""
+    folders = _folders_payload(("222", "科技"))
+    p0 = _vpage("201", "202", has_more=False, cursor=0)
+    fake = _install_fake_playwright(monkeypatch, batches=[
+        [(_COLLECTS_LIST_URL, folders),
+         (_API + "?collects_id=222&cursor=0", p0)],
+    ])
+    r = await douyin_browser.fetch_collect_videos(
+        "222", cursor=0, profile_dir=str(tmp_path / "profile"),
+        cookies={"sessionid": "abc"}, timeout_ms=300)
+    assert [it["aweme_id"] for it in r["items"]] == ["201", "202"]
+    assert len(fake.launches) == 1
+    assert fake.persistents == []
+    assert fake.page.clicked_texts == ["科技"]
+
+
+@pytest.mark.asyncio
+async def test_resolve_with_cookies_avoids_persistent_profile(monkeypatch, tmp_path):
+    """单视频解析：有 Cookie 时走干净上下文，不启动持久 profile。"""
+    detail = {"aweme_id": "7", "desc": "标题", "author": {"nickname": "A"},
+              "duration": 1000, "padding": "x" * 400,
+              "video": {"play_addr": {"url_list": ["http://v.mp4"]}}}
+    fake = _install_fake_playwright(monkeypatch, batches=[
+        [("https://www.douyin.com/aweme/v1/web/aweme/detail/?aweme_id=7",
+          {"aweme_detail": detail})],
+    ])
+    r = await douyin_browser.resolve(
+        "https://www.douyin.com/video/7",
+        profile_dir=str(tmp_path / "profile"),
+        cookies={"sessionid": "abc"}, timeout_ms=300)
+    assert r["id"] == "7" and r["title"] == "标题"
+    assert len(fake.launches) == 1
+    assert fake.persistents == []
 
 
 @pytest.mark.asyncio

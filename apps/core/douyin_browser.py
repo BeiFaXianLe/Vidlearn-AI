@@ -142,6 +142,30 @@ def _pick_play_urls(video: dict) -> list[str]:
     return urls
 
 
+async def _launch_browser_context(p, launch_options: dict, ctx_options: dict, *,
+                                  profile_dir: str | None = None,
+                                  cookies: dict[str, str] | None = None):
+    """启动浏览器上下文，返回 ``(browser, ctx)``。
+
+    有 Cookie 时优先用干净的临时上下文（经 add_cookies 注入登录态）：
+    持久 profile 会带上历史风控指纹，实测容易被抖音导到验证码中间页。
+    仅在没有 Cookie 时才回退到持久 profile；持久上下文没有独立 browser，
+    返回的 browser 为 None。
+    """
+    if cookies:
+        browser = await p.chromium.launch(**launch_options)
+        ctx = await browser.new_context(**ctx_options)
+        return browser, ctx
+    if profile_dir:
+        Path(profile_dir).mkdir(parents=True, exist_ok=True)
+        ctx = await p.chromium.launch_persistent_context(
+            str(profile_dir), **launch_options, **ctx_options)
+        return None, ctx
+    browser = await p.chromium.launch(**launch_options)
+    ctx = await browser.new_context(**ctx_options)
+    return browser, ctx
+
+
 async def _capture_aweme_detail(url: str, *, browser_path: str | None = None,
                                 timeout_ms: int = 30000, profile_dir: str | None = None,
                                 cookies: dict[str, str] | None = None) -> dict:
@@ -167,13 +191,9 @@ async def _capture_aweme_detail(url: str, *, browser_path: str | None = None,
             launch_options["executable_path"] = bp
         browser = None
         try:
-            if profile_dir:
-                Path(profile_dir).mkdir(parents=True, exist_ok=True)
-                ctx = await p.chromium.launch_persistent_context(
-                    str(profile_dir), **launch_options, **ctx_options)
-            else:
-                browser = await p.chromium.launch(**launch_options)
-                ctx = await browser.new_context(**ctx_options)
+            browser, ctx = await _launch_browser_context(
+                p, launch_options, ctx_options,
+                profile_dir=profile_dir, cookies=cookies)
         except Exception as e:
             raise DouyinResolveError("internal", f"启动浏览器失败：{str(e)[:120]}")
         # 注入已保存的抖音 Cookie（若有）
@@ -695,13 +715,9 @@ async def _open_collect_videos_pages(page_url: str, need_index: int, *,
         ctx = None
         try:
             try:
-                if profile_dir:
-                    Path(profile_dir).mkdir(parents=True, exist_ok=True)
-                    ctx = await p.chromium.launch_persistent_context(
-                        str(profile_dir), **launch_options, **ctx_options)
-                else:
-                    browser = await p.chromium.launch(**launch_options)
-                    ctx = await browser.new_context(**ctx_options)
+                browser, ctx = await _launch_browser_context(
+                    p, launch_options, ctx_options,
+                    profile_dir=profile_dir, cookies=cookies)
             except Exception as e:  # noqa: BLE001
                 raise DouyinResolveError("internal", f"启动浏览器失败：{str(e)[:120]}")
             if cookies:
@@ -766,8 +782,20 @@ async def _open_collect_videos_pages(page_url: str, need_index: int, *,
                 title = _folder_title_for(folders_payload, target_id)
                 if title:
                     try:
-                        await page.get_by_text(title, exact=True).first.click(
-                            timeout=min(timeout_ms, 5000))
+                        await page.evaluate(
+                            """async (title) => {
+                                for (let i = 0; i < 40; i++) {
+                                    const li = [...document.querySelectorAll('li')].find(li => {
+                                        const p = li.querySelector('p');
+                                        return p && p.textContent.trim() === title;
+                                    });
+                                    if (li) { const p = li.querySelector('p'); if (p) { p.click(); return true; } }
+                                    await new Promise(r => setTimeout(r, 100));
+                                }
+                                return false;
+                            }""",
+                            title,
+                        )
                     except Exception:
                         pass
 
@@ -851,13 +879,9 @@ async def _open_collect_page(api_keyword: str, page_url: str, captured: dict, *,
         ctx = None
         try:
             try:
-                if profile_dir:
-                    Path(profile_dir).mkdir(parents=True, exist_ok=True)
-                    ctx = await p.chromium.launch_persistent_context(
-                        str(profile_dir), **launch_options, **ctx_options)
-                else:
-                    browser = await p.chromium.launch(**launch_options)
-                    ctx = await browser.new_context(**ctx_options)
+                browser, ctx = await _launch_browser_context(
+                    p, launch_options, ctx_options,
+                    profile_dir=profile_dir, cookies=cookies)
             except Exception as e:  # noqa: BLE001
                 raise DouyinResolveError("internal", f"启动浏览器失败：{str(e)[:120]}")
             if cookies:
