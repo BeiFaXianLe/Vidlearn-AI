@@ -32,6 +32,28 @@ def test_parse_collect_folders_shape():
     assert folders[0]["title"] == "默认收藏" and folders[0]["count"] == 12
 
 
+def test_parse_collect_folders_collects_list():
+    """2026-12 实测响应：收藏夹列表在 collects_list 字段。"""
+    payload = {
+        "status_code": 0,
+        "collects_list": [
+            {"collects_id": "801", "collects_name": "我的收藏夹", "total_number": 7,
+             "cover_url": "http://cover.jpg"},
+            {"collects_id": "", "collects_name": "无ID应跳过", "total_number": 1},
+        ],
+        "has_more": 0,
+        "cursor": 0,
+    }
+    folders = douyin_browser._parse_collect_folders(payload)
+    assert folders == [{"id": "801", "title": "我的收藏夹", "count": 7,
+                        "cover": "http://cover.jpg"}]
+
+
+def test_parse_collect_folders_collects_list_null():
+    """空收藏夹时 collects_list 为 null，返回空列表且不报错。"""
+    assert douyin_browser._parse_collect_folders({"collects_list": None}) == []
+
+
 def test_parse_collect_folders_alternate_fields():
     # 兼容不同版本字段名
     payload = {"data": {"collects": [
@@ -80,6 +102,47 @@ def _vpage(*ids, has_more=True, cursor=0):
             for i in ids
         ],
     }
+
+
+@pytest.mark.asyncio
+async def test_fetch_collect_folders_uses_favorites_folder_tab(monkeypatch):
+    """收藏夹页必须用 favorite_collection/favorite_folder 参数，旧的 showTab=collect 不再触发接口。"""
+    seen = {}
+
+    async def fake_open(api_keyword, page_url, captured, **kw):
+        seen["api"] = api_keyword
+        seen["url"] = page_url
+        captured["folders"] = {
+            "status_code": 0,
+            "collects_list": [
+                {"collects_id": "701", "collects_name": "默认收藏", "total_number": 2},
+            ],
+        }
+
+    monkeypatch.setattr(douyin_browser, "_open_collect_page", fake_open)
+    r = await douyin_browser.fetch_collect_folders()
+    assert seen["api"] == douyin_browser._COLLECTS_LIST_API
+    assert "showTab=favorite_collection" in seen["url"]
+    assert "showSubTab=favorite_folder" in seen["url"]
+    assert r["folders"] == [{"id": "701", "title": "默认收藏", "count": 2, "cover": ""}]
+
+
+@pytest.mark.asyncio
+async def test_fetch_collect_videos_uses_favorites_folder_tab(monkeypatch):
+    """收藏夹内视频页同样用新 tab 参数，并保留 collects_id。"""
+    monkeypatch.setattr(douyin_browser, "playwright_available", lambda: True)
+    seen = {}
+
+    async def fake_pages(url, need_index, **kw):
+        seen["url"] = url
+        return [_vpage("1", has_more=False)]
+
+    monkeypatch.setattr(douyin_browser, "_open_collect_videos_pages", fake_pages)
+    r = await douyin_browser.fetch_collect_videos("999", cursor=0)
+    assert "showTab=favorite_collection" in seen["url"]
+    assert "showSubTab=favorite_folder" in seen["url"]
+    assert "collects_id=999" in seen["url"]
+    assert [it["aweme_id"] for it in r["items"]] == ["1"]
 
 
 @pytest.mark.asyncio
