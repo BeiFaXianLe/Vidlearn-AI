@@ -343,6 +343,17 @@ def _parse_collect_folders(payload: dict) -> list[dict]:
     return folders
 
 
+def _folder_title_for(payload: dict | None, collects_id: str | None) -> str | None:
+    """按 collects_id 从 collects/list 响应里查收藏夹标题；找不到返回 None。"""
+    target = str(collects_id).strip() if collects_id is not None else ""
+    if not target or not isinstance(payload, dict):
+        return None
+    for folder in _parse_collect_folders(payload):
+        if folder["id"] == target:
+            return folder["title"]
+    return None
+
+
 def _parse_collect_videos(payload: dict) -> dict:
     """解析收藏夹内视频列表响应，返回 {items, has_more, cursor}。
 
@@ -435,7 +446,7 @@ async def fetch_collect_videos(collects_id: str, *, cursor: int = 0, count: int 
     pages = await _open_collect_videos_pages(
         url, page_index,
         browser_path=browser_path, profile_dir=profile_dir,
-        cookies=cookies, timeout_ms=timeout_ms)
+        cookies=cookies, timeout_ms=timeout_ms, collects_id=collects_id)
     if not pages:
         raise DouyinResolveError(
             "need_login", "未读取到收藏夹内容：请先登录抖音，或稍后重试（可能被风控）")
@@ -502,6 +513,20 @@ def _request_cursor(url: str) -> str:
             if k is not None:
                 return k
     return "0"
+
+
+def _request_collects_id(url: str) -> str | None:
+    """从请求 URL 的 query 里取收藏夹 id（collects_id，兼容 collect_id）。"""
+    try:
+        q = parse_qs(urlparse(url or "").query)
+    except Exception:
+        return None
+    for name in ("collects_id", "collect_id"):
+        for raw in (q.get(name) or []):
+            s = str(raw).strip()
+            if s:
+                return s
+    return None
 
 
 def _next_cursor(payload: dict) -> str | None:
@@ -622,7 +647,8 @@ async def _scroll_to_bottom(page) -> None:
 async def _open_collect_videos_pages(page_url: str, need_index: int, *,
                                      browser_path: str | None, profile_dir: str | None,
                                      cookies: dict[str, str] | None,
-                                     timeout_ms: int) -> list[dict]:
+                                     timeout_ms: int,
+                                     collects_id: str | None = None) -> list[dict]:
     """打开收藏夹页并滚动触发 collects/video/list，返回**按页游标排好序**的页列表。
 
     返回列表第 0 项是首屏；页序由 ``_pages_from_entries`` 按「响应 cursor 链」
@@ -635,11 +661,20 @@ async def _open_collect_videos_pages(page_url: str, need_index: int, *,
     ensure_playwright_temp()
     from playwright.async_api import async_playwright
 
+    target_id = str(collects_id).strip() if collects_id not in (None, "") else None
+    if not target_id:
+        target_id = _request_collects_id(page_url)
+
     entries: list[dict] = []
     seen: set[tuple] = set()
+    folders_payload: dict | None = None
 
     def _capture(req_url: str, data: dict) -> None:
         """记录一次响应：键是「请求本页时用的 cursor」，并用指纹去重。"""
+        if target_id:
+            req_cid = _request_collects_id(req_url)
+            if req_cid is not None and req_cid != target_id:
+                return                  # 其它收藏夹的预取/残留响应：不属于目标收藏夹
         key = _request_cursor(req_url)
         sig = (key, _page_signature(data))
         if sig in seen:                 # 同一页被重试/视图重绘重复返回时只记一次
@@ -680,6 +715,20 @@ async def _open_collect_videos_pages(page_url: str, need_index: int, *,
             page = await ctx.new_page() if not ctx.pages else ctx.pages[0]
 
             async def on_resp(resp):
+                nonlocal folders_payload
+                if _COLLECTS_LIST_API in resp.url and folders_payload is None:
+                    try:
+                        if "json" not in (resp.headers.get("content-type", "") or ""):
+                            return
+                        txt = await resp.text()
+                        if not txt or len(txt) < 2:
+                            return
+                        data = json.loads(txt)
+                        if isinstance(data, dict):
+                            folders_payload = data
+                    except Exception:
+                        pass
+                    return
                 if _COLLECTS_VIDEO_API not in resp.url:
                     return
                 try:
@@ -706,6 +755,21 @@ async def _open_collect_videos_pages(page_url: str, need_index: int, *,
                 pass
 
             steps = max(1, timeout_ms // 300)
+
+            # 页面 URL 里的 collects_id 不会自动选中收藏夹：等 collects/list 响应
+            # 拿到目标收藏夹标题，点击卡片进入详情才会触发 cursor=10/20 的翻页请求
+            if target_id:
+                for _ in range(steps):
+                    if folders_payload is not None:
+                        break
+                    await asyncio.sleep(0.3)
+                title = _folder_title_for(folders_payload, target_id)
+                if title:
+                    try:
+                        await page.get_by_text(title, exact=True).first.click(
+                            timeout=min(timeout_ms, 5000))
+                    except Exception:
+                        pass
 
             async def _wait_entries(before: int, ticks: int) -> None:
                 """等待新响应，最多 ticks 个 0.3s（按响应用量而非页序判断）。"""
