@@ -214,6 +214,7 @@ def _public_page(share: dict, video: dict) -> str:
     title = html.escape((video["title"] or "").strip() or "视频分享")
     token = html.escape(share["token"])
     expires_ms = int(float(share["expires_at"]) * 1000)
+    remaining_ms = max(0, int((float(share["expires_at"]) - time.time()) * 1000))
     return (
         "<!doctype html>\n<html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
         "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
@@ -229,19 +230,21 @@ def _public_page(share: dict, video: dict) -> str:
         ".notice{margin:12px 0 0;font-size:13px;color:#ffc9c9}"
         "</style></head><body><main class=\"wrap\">"
         f"<h1>{title}</h1>"
-        f"<p id=\"expiry\" class=\"expiry\" data-expires=\"{expires_ms}\">分享有效期 1 小时，剩余 <span id=\"left\">--:--:--</span></p>"
+        f"<p id=\"expiry\" class=\"expiry\" data-expires=\"{expires_ms}\" data-remaining-ms=\"{remaining_ms}\">分享有效期 1 小时，剩余 <span id=\"left\">--:--:--</span></p>"
         f"<video id=\"player\" controls playsinline preload=\"metadata\" src=\"/api/share/{token}/media\"></video>"
         "<p id=\"notice\" class=\"notice\" hidden></p>"
         "</main><script>"
         "(function(){"
-        f"var expiresAt={expires_ms};"
+        f"var remainMs={remaining_ms};"
+        "var startAt=Date.now();"
         "var left=document.getElementById('left');"
         "var expiry=document.getElementById('expiry');"
         "var player=document.getElementById('player');"
         "var notice=document.getElementById('notice');"
         "function pad(n){return String(n).padStart(2,'0');}"
         "function tick(){"
-        "var remain=Math.max(0,Math.floor((expiresAt-Date.now())/1000));"
+        "var elapsed=Date.now()-startAt;"
+        "var remain=Math.max(0,Math.ceil((remainMs-elapsed)/1000));"
         "if(remain<=0){left.textContent='00:00:00';expiry.classList.add('expired');"
         "expiry.textContent='分享链接已过期';"
         "if(player&&!player.paused){player.pause();}"
