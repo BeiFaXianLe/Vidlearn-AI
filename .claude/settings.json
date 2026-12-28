@@ -1,13 +1,25 @@
 {
   "extraKnownMarketplaces": {
-    "cursor-plugins": {
+    "vidlearn-backnotprop": {
       "source": {
-        "source": "github",
-        "repo": "cursor/plugins"
+        "source": "settings",
+        "name": "vidlearn-backnotprop",
+        "plugins": [
+          {
+            "name": "pstack",
+            "source": {
+              "source": "github",
+              "repo": "backnotprop/pstack",
+              "sha": "8b6f0a1f7f2bb11009816b76701f03ed5ebb56c7"
+            },
+            "strict": false,
+            "description": "Standalone pstack skills and subagents from backnotprop/pstack"
+          }
+        ]
       }
     }
   },
   "enabledPlugins": {
-    "pstack@cursor-plugins": true
+    "pstack@vidlearn-backnotprop": true
   }
 }

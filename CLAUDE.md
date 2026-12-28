@@ -1,4 +1,4 @@
 @AGENTS.md
 
 在自己的 worktree 根目录执行 `python scripts/check-pstack.py`。
-先从检查结果确认官方插件路径，再按 AGENTS.md 的角色表读取对应技能。不要从全局同名技能推断本项目已启用插件。
+确认来源为 `backnotprop/pstack`，再按 AGENTS.md 的角色表读取该目录中的技能。首次安装时，在已信任的项目中新开 Claude Code 会话以同步 .claude/settings.json。若市场已同步但插件缺失，执行 `claude plugin install pstack@vidlearn-backnotprop --scope project` 后重启会话。

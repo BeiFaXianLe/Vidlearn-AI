@@ -1,13 +1,13 @@
 # VidLearn AI · Alma 军团工作约定
 
-本仓库用 Alma 军团分配跨角色任务。成员在 Claude Code 中使用 Cursor 官方 pstack。原有 MiraBot 群绑定、issue-sync、派单脚本和 .agent 阶段标记已停用。沿用五角色独立验收、失败回流和人工合并。不要向旧机器人派单。
+本仓库用 Alma 军团分配跨角色任务。成员在 Claude Code 中使用 [backnotprop/pstack](https://github.com/backnotprop/pstack) 独立镜像，项目插件 ID 为 `pstack@vidlearn-backnotprop`。原有 MiraBot 群绑定、issue-sync、派单脚本和 .agent 阶段标记已停用。沿用五角色独立验收、失败回流和人工合并。不要向旧机器人派单。
 
 ## 开工
 
 1. 在分配的 VidLearn AI 仓库或其独立 worktree 内核实工作目录、分支、HEAD、目标分支及 git status。路径有空格时加引号。禁止把其他项目的配置、凭据或未提交修改带入候选版本。
 2. 从包含本任务和项目配置的提交建 worktree。若缺少 .claude/settings.json 或任务文件，先向指挥官回报基线偏差。各成员首次开工执行 `python scripts/check-pstack.py`。失败需报告原因。文件存在只证明可用性。
-3. 以脚本返回的 root 为官方插件目录。每个 Claude Code 会话先读其中的 `docs/harness/claude-code.md`。人工入口为 `/pstack:poteto-mode`。军团派工时按适配说明直接读所需的 `skills/<名称>/SKILL.md` 并执行适用步骤。不要依赖自动触发，不要改插件文件。缺少工具或权限时，写明未执行项。
-4. 向指挥官报告角色、工作目录、基线、插件版本、本次实际读取的技能及其影响。模型以各自会话或服务返回的运行记录为准。分清军团配置、主会话与内部 Agent。实际模型不可见时标为未核验，不凭别名认定跨模型复核。
+3. 只使用脚本返回的 root。先读 `skills/poteto-mode/SKILL.md` 的 Harness 段，Claude Code 的工具名和路径参看 `docs/harness/claude-code.md`。若两者冲突，以镜像技能和实际 Agent 定义为准。人工入口为 `/pstack:poteto-mode`。军团派工时按适配说明直接读所需的 `skills/<名称>/SKILL.md` 并执行适用步骤。不要依赖自动触发，不要改插件文件。缺少工具或权限时，写明未执行项。
+4. 向指挥官报告角色、工作目录、基线、镜像提交、本次实际读取的技能及其影响。模型以各自会话或服务返回的运行记录为准。分清军团配置、主会话与内部 Agent。实际模型不可见时标为未核验，不凭别名认定跨模型复核。
 
 ## 派工与技能
 
@@ -19,7 +19,7 @@
 | VL-Test | 独立备例、G5 实测 | 从原始需求独立推导预期。读 principle-test-behavior-not-implementation 和 principle-prove-it-works，运行正反例。只写测试与证据。 |
 | VL-Review | G2 审方案、G4 审差异 | 读 architect 复核边界，用 blast-radius 检查其他入口。给出证据和独立结论，问题退回开发。只读。 |
 
-- 指挥官通过 `alma legion spawn` 点名军团成员，遵守军团简报确认、时限和预算。只在角色内部按需使用 Claude Code Agent。遵循官方适配器的模型映射与 worker.md 交接要求。子代理向发起者返回证据，不代替独立测试或签字。不默认再开一层并行团队。
+- 指挥官通过 `alma legion spawn` 点名军团成员，遵守军团简报确认、时限和预算。只在角色内部按需使用 Claude Code Agent。给 `pstack:poteto-agent` 传入当前镜像的 `skills/poteto-mode/worker.md` 和 `SKILL.md` 绝对路径，按本机角色配置显式指定可用模型。不要回退到全局同名技能。子代理向发起者返回证据，不代替独立测试或签字。不默认再开一层并行团队。
 - 小改动可以合并说明。缺陷先复现再修复。新功能先明确定义再实施，涉及匿名访问、权限和数据写入时先完成方案审核。开发自测后，由独立成员在同一候选 SHA 上评审、测试和验收。每个文件同一时刻只交一人修改。
 - 每项验收记录 SHA、预期、实际、命令及退出码、脱敏证据和结论。PASS 需要实际符合预期。发现错误报 FAIL，缺环境或必要证据报 BLOCKED。修复后重跑相关检查。测试通过、构建成功、生成报告均不能单独证明产品验收成功。
 
