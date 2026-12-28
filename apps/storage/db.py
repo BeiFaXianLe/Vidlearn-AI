@@ -9,7 +9,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 SCHEMA_SQL = """
 PRAGMA foreign_keys = ON;
@@ -271,6 +271,23 @@ CREATE TABLE IF NOT EXISTS push_subscriptions (
 """
 
 
+SCHEMA_V10_SQL = """
+PRAGMA foreign_keys = ON;
+
+-- 视频分享链接（V10）：免登录播放页，固定 1 小时有效期，可撤销。
+-- token 为高熵随机串；created_at / expires_at / revoked_at 均为 Unix 秒。
+CREATE TABLE IF NOT EXISTS video_shares (
+    id         TEXT PRIMARY KEY,
+    token      TEXT NOT NULL UNIQUE,
+    video_id   TEXT NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+    created_at REAL NOT NULL,
+    expires_at REAL NOT NULL,
+    revoked_at REAL
+);
+CREATE INDEX IF NOT EXISTS idx_shares_video ON video_shares(video_id);
+"""
+
+
 def connect(db_path: Path) -> sqlite3.Connection:
     db_path.parent.mkdir(parents=True, exist_ok=True)
     # FastAPI 的同步路由在线程池执行，连接需允许跨线程；并发写入用锁保护
@@ -334,6 +351,9 @@ def migrate(conn: sqlite3.Connection) -> int:
     if ver < 9:
         conn.executescript(SCHEMA_V9_SQL)
         ver = 9
+    if ver < 10:
+        conn.executescript(SCHEMA_V10_SQL)
+        ver = 10
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     conn.commit()
     return SCHEMA_VERSION

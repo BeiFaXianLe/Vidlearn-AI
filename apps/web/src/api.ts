@@ -50,6 +50,16 @@ export interface Chapter {
   description?: string;
 }
 
+export interface VideoShare {
+  id: string;
+  token: string;
+  video_id: string;
+  url: string;
+  created_at: number;
+  expires_at: number;
+  revoked_at: number | null;
+}
+
 const BASE = "";
 
 async function j<T>(r: Response): Promise<T> {
@@ -372,6 +382,26 @@ export const api = {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ content }),
       })
+    );
+  },
+  // ---- 视频分享（1 小时有效，可撤销） ----
+  async createShare(videoId: string): Promise<VideoShare> {
+    return j<VideoShare>(
+      await fetch(`${BASE}/api/shares`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ video_id: videoId }),
+      })
+    );
+  },
+  async listShares(videoId: string): Promise<VideoShare[]> {
+    return j<VideoShare[]>(
+      await fetch(`${BASE}/api/shares?video_id=${encodeURIComponent(videoId)}`)
+    );
+  },
+  async revokeShare(shareId: string) {
+    return j<{ ok: boolean }>(
+      await fetch(`${BASE}/api/shares/${encodeURIComponent(shareId)}`, { method: "DELETE" })
     );
   },
   async deleteVideo(videoId: string, deleteMedia = true, deleteKnowledge = true) {

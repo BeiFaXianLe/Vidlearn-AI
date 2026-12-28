@@ -13,7 +13,7 @@ import re
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 
 from apps.storage import MediaAssetRepo
 
@@ -56,11 +56,12 @@ def _iter_file(path: Path, start: int, end: int):
             yield chunk
 
 
-@router.get("/videos/{video_id}/media")
-def stream_media(video_id: str, request: Request, asset_id: str | None = None):
-    path = _allowed_path(request, video_id, asset_id)
+def _media_response(path: Path, request: Request, extra_headers: dict[str, str] | None = None,
+                    head_only: bool = False):
+    """按 Range 生成 200/206/416 响应；extra_headers 供分享等公开入口追加安全响应头。"""
     file_size = path.stat().st_size
     mime = mimetypes.guess_type(str(path))[0] or "application/octet-stream"
+    extra = dict(extra_headers or {})
 
     range_header = request.headers.get("range")
     if not range_header:
@@ -69,16 +70,22 @@ def stream_media(video_id: str, request: Request, asset_id: str | None = None):
             "Content-Type": mime,
             "Accept-Ranges": "bytes",
             "Cache-Control": "no-store",
+            **extra,
         }
+        if head_only:
+            return Response(status_code=200, headers=headers, media_type=mime)
         return StreamingResponse(_iter_file(path, 0, file_size - 1), status_code=200,
                                  headers=headers, media_type=mime)
 
     m = RANGE_RE.match(range_header.strip())
-    if not m:
+    malformed = not m or (m.group(1) == "" and m.group(2) == "")
+    if malformed:
+        if extra:
+            return Response(status_code=416,
+                            headers={"Content-Range": f"bytes */{file_size}",
+                                     "Cache-Control": "no-store", **extra})
         raise HTTPException(status_code=416, detail="非法 Range")
     start_s, end_s = m.group(1), m.group(2)
-    if start_s == "" and end_s == "":
-        raise HTTPException(status_code=416, detail="非法 Range")
     if start_s == "":
         # 后缀范围：最后 N 字节
         n = int(end_s)
@@ -88,8 +95,11 @@ def stream_media(video_id: str, request: Request, asset_id: str | None = None):
         start = int(start_s)
         end = int(end_s) if end_s else file_size - 1
     if start > end or start >= file_size:
-        return StreamingResponse(iter(()), status_code=416,
-                                 headers={"Content-Range": f"bytes */{file_size}"})
+        headers = {"Content-Range": f"bytes */{file_size}",
+                   **({"Cache-Control": "no-store"} if extra else {}), **extra}
+        if head_only:
+            return Response(status_code=416, headers=headers)
+        return StreamingResponse(iter(()), status_code=416, headers=headers)
     end = min(end, file_size - 1)
     headers = {
         "Content-Range": f"bytes {start}-{end}/{file_size}",
@@ -97,6 +107,15 @@ def stream_media(video_id: str, request: Request, asset_id: str | None = None):
         "Content-Length": str(end - start + 1),
         "Content-Type": mime,
         "Cache-Control": "no-store",
+        **extra,
     }
+    if head_only:
+        return Response(status_code=206, headers=headers, media_type=mime)
     return StreamingResponse(_iter_file(path, start, end), status_code=206,
                              headers=headers, media_type=mime)
+
+
+@router.get("/videos/{video_id}/media")
+def stream_media(video_id: str, request: Request, asset_id: str | None = None):
+    path = _allowed_path(request, video_id, asset_id)
+    return _media_response(path, request)

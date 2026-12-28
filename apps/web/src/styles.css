@@ -508,3 +508,24 @@ button,input,textarea,select{font:inherit}button{cursor:pointer;border:0;backgro
 
 /* 移动端：toast 抬高到工具条之上，避免被底部导航遮挡 */
 @media(max-width:720px){ .toast{bottom:84px} }
+
+/* ---- 视频分享弹窗 ---- */
+.share-modal{width:min(600px,100%)}
+.share-desc{margin:4px 0 12px;line-height:1.7}
+.share-create-row{display:flex;justify-content:flex-end;margin-bottom:12px}
+.share-current{background:#f6f8fc;border:1px solid var(--line);border-radius:11px;padding:12px;margin-bottom:14px}
+.share-url-row{display:flex;gap:8px;align-items:center}
+.share-url-row .share-url{flex:1;min-width:0;margin:0;font-family:ui-monospace,monospace;font-size:12px;background:#fff}
+.share-url-row .btn{flex:none}
+.share-meta{display:flex;align-items:center;gap:8px;margin-top:9px;font-size:12px;color:var(--muted);flex-wrap:wrap}
+.share-copymsg{margin-top:8px;font-size:12.5px;font-weight:600}
+.share-copymsg.ok{color:var(--green)}
+.share-copymsg.fail{color:#c33}
+.share-badge{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700}
+.share-badge.active{background:#e8f7ee;color:#1c8a4a}
+.share-badge.expired{background:#fff4e5;color:#a26a12}
+.share-badge.revoked{background:#f1f3f7;color:#7a8398}
+.share-list{border-top:1px solid var(--line);padding-top:12px}
+.share-row{display:flex;align-items:center;gap:8px;padding:7px 9px;border:1px solid var(--line);border-radius:9px;margin-bottom:7px}
+.share-row.active{border-color:var(--blue);background:#f5f7ff}
+.share-row-main{flex:1;min-width:0;display:flex;align-items:center;justify-content:space-between;gap:8px;border:0;background:none;padding:0;font-size:12.5px;color:#465166;cursor:pointer;text-align:left}
