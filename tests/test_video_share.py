@@ -651,3 +651,126 @@ def test_ac5_login_gate_behavior_unchanged(wb):
                        follow_redirects=False)
     assert r.status_code in (302, 303)
     assert "error=1" in (r.headers.get("location") or "")
+
+
+# ---------------------------------------------------- P2 回归（独立追加，不改既有断言）
+
+
+def test_p2_local_auth_disabled_documents_open_workbench_boundary(tmp_path, monkeypatch):
+    """P2-1：登录保护关闭（本地默认免登录）时，分享管理接口对匿名开放——这是设计行为。
+
+    本地工作台默认不启用登录门，此时 /api/shares 这类管理接口没有登录可校验，
+    匿名也能创建/列出/撤销分享（本地单人使用，不算越权）。
+    但一旦把服务暴露到公网，就必须配置 VIDLEARN_AUTH_USER / VIDLEARN_AUTH_PASS，
+    否则整个工作台（含分享管理接口）都是裸露的。
+    部署文档 deploy/HTTPS_DUCKDNS.md 对此有强制说明，本用例同时守住那段文档，
+    防止要求被误删。
+    """
+    import apps.main as main_mod
+
+    @contextlib.contextmanager
+    def local_mode():
+        """本地默认模式：VIDLEARN_AUTH_USER/PASS 未设置 = 未启用登录保护。"""
+        saved = {k: os.environ.get(k) for k in
+                 ("VIDLEARN_AUTH_USER", "VIDLEARN_AUTH_PASS", "VIDLEARN_AUTH_SECRET")}
+        monkeypatch.setenv("VIDLEARN_DATA_ROOT", str(tmp_path))
+        for key in saved:
+            monkeypatch.delenv(key, raising=False)
+        importlib.reload(main_mod)
+        with TestClient(main_mod.app) as client:
+            anon = TestClient(main_mod.app, follow_redirects=False)
+            try:
+                yield Env(client=client, anon=anon, app=main_mod.app,
+                          data_root=Path(tmp_path).resolve())
+            finally:
+                anon.close()
+        # 还原登录门环境变量并重建 app，避免污染后续用例
+        for key, value in saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+        importlib.reload(main_mod)
+
+    with local_mode() as env:
+        video = _make_video(env, TITLE_A, seed=b"seed-A")
+
+        # 匿名列分享
+        r = env.anon.get("/api/shares", params={"video_id": video["id"]})
+        assert r.status_code == 200, f"本地免登录模式下列分享应 200, 实际 {r.status_code}"
+        assert isinstance(r.json(), list), "分享列表应是 JSON 数组"
+
+        # 匿名创建分享
+        r = env.anon.post("/api/shares", json={"video_id": video["id"]})
+        assert r.status_code == 201, f"本地免登录模式下创建分享应 201, 实际 {r.status_code}"
+        share = r.json()
+        assert share.get("token"), "创建分享没有返回 token"
+        assert share.get("id"), "创建分享没有返回 id"
+
+        # 匿名撤销分享
+        r = env.anon.delete(f"/api/shares/{share['id']}")
+        assert r.status_code == 200, f"本地免登录模式下撤销分享应 200, 实际 {r.status_code}"
+        assert r.json().get("ok") is True, r.text[:200]
+
+    # 部署文档必须保留「对外暴露必须配置登录门」的强制说明
+    doc_path = Path(__file__).resolve().parents[1] / "deploy" / "HTTPS_DUCKDNS.md"
+    assert doc_path.is_file(), f"部署文档不存在: {doc_path}"
+    doc = doc_path.read_text(encoding="utf-8")
+    assert "VIDLEARN_AUTH_USER" in doc, "部署文档必须保留 VIDLEARN_AUTH_USER 的配置说明"
+    assert ("分享" in doc) or ("share" in doc.lower()), \
+        "部署文档必须写明分享链接在公网暴露时的风险（否则等于默许裸奔）"
+    assert any(word in doc for word in
+               ("风险", "暴露", "裸露", "任何人", "未配置", "未启用", "risk", "expose")), \
+        "部署文档必须写明未启用登录保护（VIDLEARN_AUTH_USER/PASS）时的暴露风险"
+
+
+def test_p2_countdown_uses_relative_time_not_wall_clock(wb):
+    """P2-2：分享页倒计时用「服务端给的初始剩余量 + 页面加载后经过时间」，不用客户端墙钟。
+
+    旧写法把服务端绝对到期时间戳减去 Date.now()：客户端时钟偏差、页面被缓存后
+    重新打开，都会让倒计时跳变。契约是：服务端在 HTML 里给出 data-remaining-ms，
+    前端记录 startAt 后按 elapsed 递减。
+    """
+    import re
+
+    video = _make_video(wb, TITLE_A, seed=b"seed-A")
+    share = _create_share(wb, video["id"])
+    r = wb.anon.get(f"/s/{share['token']}")
+    assert r.status_code == 200, f"分享页应 200, 实际 {r.status_code}"
+    html = r.text
+
+    # 1) 服务端给出初始剩余量
+    match = re.search(r'data-remaining-ms\s*=\s*["\']?(\d+)', html)
+    assert match, "分享页缺少 data-remaining-ms（服务端未给出初始剩余量）"
+    remaining_ms = int(match.group(1))
+    assert remaining_ms > 0, f"data-remaining-ms 应为正整数, 实际 {remaining_ms}"
+    assert abs(remaining_ms - 3_600_000) < 60_000, \
+        f"data-remaining-ms 应约等于 3600000ms（1 小时）, 实际 {remaining_ms}"
+
+    # 2) 内联脚本按相对时间递减
+    scripts = re.findall(r"<script\b[^>]*>(.*?)</script>", html, re.S)
+    script = "\n".join(scripts)
+    assert script.strip(), "分享页缺少内联倒计时脚本"
+    # 脚本要么直接读 data-remaining-ms，要么把服务端给的同一个剩余量写进脚本
+    reads_attr = any(marker in script for marker in
+                     ("data-remaining-ms", "remaining-ms", "remainingMs", "remainMs",
+                      "dataset.remaining"))
+    literals = [int(x) for x in re.findall(r"(?<![\w.])(\d{4,})", script)]
+    embeds_value = any(abs(n - remaining_ms) <= 5000 for n in literals)
+    assert reads_attr or embeds_value, \
+        "内联脚本没有使用服务端给出的初始剩余量（data-remaining-ms）"
+    assert "startAt" in script, "内联脚本缺少 startAt（没有记录页面加载时刻）"
+    assert re.search(r"now\(\)\s*-\s*startAt", script) or "elapsed" in script.lower(), \
+        "内联脚本没有按加载后经过时间（elapsed）计算剩余量"
+
+    # 3) 不得用服务端绝对时间戳直接减客户端墙钟
+    for bad in ("expiresAt-Date.now()", "expiresAt - Date.now()"):
+        assert bad not in script, f"倒计时仍用绝对到期时间戳减墙钟: {bad}"
+    assert not re.search(r"expir\w*\s*-\s*Date\.now\(\)", script), \
+        "倒计时仍把（绝对）到期时间减去 Date.now()"
+    assert not re.search(r"Date\.now\(\)\s*-\s*expir\w*", script), \
+        "倒计时仍用 Date.now() 去减（绝对）到期时间"
+    assert not re.search(r"Date\.now\(\)\s*-\s*\d{9,}", html), \
+        "倒计时仍用 Date.now() 直接减到期毫秒数字面量"
+    assert not re.search(r"\d{9,}\s*-\s*Date\.now\(\)", html), \
+        "倒计时仍用到期毫秒数字面量直接减 Date.now()"
