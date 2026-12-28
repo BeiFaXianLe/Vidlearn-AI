@@ -8,12 +8,21 @@ from __future__ import annotations
 import hashlib
 import hmac
 import os
+import re
 
 from fastapi import APIRouter, Form, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 
 COOKIE = "vl_session"
+
+# 匿名公开分享路径（仅 GET/HEAD）：/s/{token}、/api/share/{token}、/api/share/{token}/media。
+# 管理端 /api/shares 及 /api/share 的其他方法绝不在此列。
+PUBLIC_SHARE_RE = re.compile(r"^/s/[^/]+$|^/api/share/[^/]+(?:/media)?$")
+
+
+def is_public_share_request(method: str, path: str) -> bool:
+    return method in ("GET", "HEAD") and bool(PUBLIC_SHARE_RE.match(path))
 
 
 def _cfg() -> tuple[str, str, str]:
@@ -66,6 +75,8 @@ class AuthGate(BaseHTTPMiddleware):
         path = request.url.path
         if (path == "/login" or path.startswith("/assets") or path == "/api/health"
                 or path in ("/manifest.webmanifest", "/sw.js") or path.startswith("/icons")):
+            return await call_next(request)
+        if is_public_share_request(request.method, path):
             return await call_next(request)
         if request.cookies.get(COOKIE) == _token():
             return await call_next(request)
