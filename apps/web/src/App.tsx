@@ -1,6 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api, askQa, fmtSize, fmtTime, mergeCues, type Video, type MediaAsset, type Segment, type Collection } from "./api";
+import { api, askQa, fmtSize, fmtTime, mergeCues, type Video, type MediaAsset, type Segment, type Collection, type VideoShare } from "./api";
 import { mergeDyPage } from "./douyinFavPaging";
+import {
+  buildShareUrl,
+  copyShareUrl,
+  formatShareExpiry,
+  formatShareTime,
+  shareState,
+  shareStateLabel,
+  SHARE_TTL_LABEL,
+  type ClipboardLike,
+} from "./shareUtils";
 import SettingsPage from "./SettingsPage";
 
 function platLabel(p?: string): string {
@@ -513,6 +523,7 @@ function Detail({ id, onBack, show }: { id: string; onBack: () => void; show: (m
   const [useAlign, setUseAlign] = useState(true);
   const [menuOpen, setMenuOpen] = useState(false);
   const [replaceOpen, setReplaceOpen] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
   const [expandedChapter, setExpandedChapter] = useState<string | null>(null);
   const [chipsCollapsed, setChipsCollapsed] = useState(false);
   const [chapterUiLoadedFor, setChapterUiLoadedFor] = useState<string | null>(null);
@@ -1033,6 +1044,9 @@ function Detail({ id, onBack, show }: { id: string; onBack: () => void; show: (m
                 <button className="btn soft" onClick={() => show("已加入收藏")}>
                   ☆ 收藏
                 </button>
+                <button className="btn soft" onClick={() => setShareOpen(true)}>
+                  分享
+                </button>
                 <button
                   className="btn"
                   onClick={() => {
@@ -1382,7 +1396,184 @@ function Detail({ id, onBack, show }: { id: string; onBack: () => void; show: (m
           show={show}
         />
       )}
+      {shareOpen && (
+        <ShareModal videoId={id} onClose={() => setShareOpen(false)} show={show} />
+      )}
     </>
+  );
+}
+
+function ShareModal({ videoId, onClose, show }: {
+  videoId: string;
+  onClose: () => void;
+  show: (m: string) => void;
+}) {
+  const [shares, setShares] = useState<VideoShare[] | null>(null);
+  const [current, setCurrent] = useState<VideoShare | null>(null);
+  const [busy, setBusy] = useState("");
+  const [copyMsg, setCopyMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const shareInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .listShares(videoId)
+      .then((list) => {
+        if (cancelled) return;
+        const sorted = Array.isArray(list) ? list : [];
+        setShares(sorted);
+        const active = sorted.find((s) => shareState(s) === "active") || sorted[0] || null;
+        setCurrent(active);
+      })
+      .catch((e: any) => {
+        if (cancelled) return;
+        setShares([]);
+        show("加载分享记录失败: " + e.message);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [videoId]);
+
+  async function createShare() {
+    setBusy("create");
+    try {
+      const share = await api.createShare(videoId);
+      setShares((prev) => [share, ...(prev || [])]);
+      setCurrent(share);
+      setCopyMsg(null);
+    } catch (e: any) {
+      show("创建分享失败: " + e.message);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function copyLink(share: VideoShare) {
+    const url = buildShareUrl(share.url, window.location.origin);
+    let clipboard: ClipboardLike | undefined;
+    try {
+      clipboard = typeof navigator !== "undefined" ? (navigator.clipboard as ClipboardLike | undefined) : undefined;
+    } catch {
+      clipboard = undefined;
+    }
+    const outcome = await copyShareUrl(url, clipboard);
+    setCopyMsg({ ok: outcome.ok, text: outcome.message });
+    if (!outcome.ok && shareInputRef.current) {
+      shareInputRef.current.focus();
+      shareInputRef.current.select();
+    }
+    show(outcome.message);
+  }
+
+  async function revoke(share: VideoShare) {
+    setBusy(share.id);
+    try {
+      await api.revokeShare(share.id);
+      const revokedAt = Date.now() / 1000;
+      const mark = (s: VideoShare): VideoShare =>
+        s.id === share.id ? { ...s, revoked_at: s.revoked_at ?? revokedAt } : s;
+      setShares((prev) => (prev || []).map(mark));
+      setCurrent((c) => (c ? mark(c) : c));
+      show("分享链接已撤销");
+    } catch (e: any) {
+      show("撤销分享失败: " + e.message);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  const currentState = current ? shareState(current) : null;
+
+  return (
+    <div className="modalback" onClick={(ev) => ev.target === ev.currentTarget && onClose()}>
+      <div className="modal share-modal">
+        <div className="fdm-head">
+          <div>
+            <div className="eyebrow">SHARE</div>
+            <h2>分享视频</h2>
+          </div>
+          <button className="im-x" onClick={onClose} aria-label="关闭">×</button>
+        </div>
+
+        <p className="share-desc">
+          打开分享链接可免登录观看该视频，链接{SHARE_TTL_LABEL}，过期后自动失效；也可随时手动撤销。
+        </p>
+
+        <div className="share-create-row">
+          <button className="btn primary" disabled={busy === "create"} onClick={createShare}>
+            {busy === "create" ? "生成中..." : "生成分享链接"}
+          </button>
+        </div>
+
+        {current && (
+          <div className="share-current">
+            <div className="share-url-row">
+              <input
+                ref={shareInputRef}
+                className="share-url"
+                readOnly
+                value={buildShareUrl(current.url, window.location.origin)}
+                aria-label="分享链接"
+                onFocus={(e) => e.currentTarget.select()}
+              />
+              <button
+                className="btn primary"
+                disabled={currentState !== "active"}
+                onClick={() => copyLink(current)}
+              >
+                复制链接
+              </button>
+            </div>
+            <div className="share-meta">
+              <span className={`share-badge ${currentState}`}>{shareStateLabel(current)}</span>
+              <span>{formatShareExpiry(current)}</span>
+            </div>
+            {copyMsg && (
+              <div className={`share-copymsg ${copyMsg.ok ? "ok" : "fail"}`} role="status">
+                {copyMsg.text}
+              </div>
+            )}
+          </div>
+        )}
+
+        <div className="share-list">
+          <div className="fdm-sub">当前视频的分享记录</div>
+          {shares === null ? (
+            <div className="muted">加载中...</div>
+          ) : shares.length === 0 ? (
+            <div className="muted">暂无分享链接</div>
+          ) : (
+            shares.map((s) => {
+              const st = shareState(s);
+              return (
+                <div key={s.id} className={`share-row${current?.id === s.id ? " active" : ""}`}>
+                  <button
+                    className="share-row-main"
+                    onClick={() => {
+                      setCurrent(s);
+                      setCopyMsg(null);
+                    }}
+                  >
+                    <span>{formatShareTime(s.created_at)} 创建</span>
+                    <span className={`share-badge ${st}`}>{shareStateLabel(s)}</span>
+                  </button>
+                  {st !== "revoked" && (
+                    <button className="btn small" disabled={busy === s.id} onClick={() => revoke(s)}>
+                      撤销
+                    </button>
+                  )}
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        <div className="modalfoot" style={{ marginTop: 14 }}>
+          <button className="btn" onClick={onClose}>关闭</button>
+        </div>
+      </div>
+    </div>
   );
 }
 

@@ -211,6 +211,47 @@ class MediaAssetRepo:
         self.conn.commit()
 
 
+class VideoShareRepo:
+    """视频分享链接（V10）。每次创建独立 token，绑定单一 video_id。"""
+
+    def __init__(self, conn: sqlite3.Connection):
+        self.conn = conn
+
+    def create(self, *, video_id: str, token: str, created_at: float,
+               expires_at: float) -> dict:
+        sid = _new_id()
+        self.conn.execute(
+            "INSERT INTO video_shares(id, token, video_id, created_at, expires_at)"
+            " VALUES(?,?,?,?,?)", (sid, token, video_id, created_at, expires_at))
+        self.conn.commit()
+        return self.get(sid)
+
+    def get(self, share_id: str) -> dict | None:
+        return _row(self.conn.execute(
+            "SELECT * FROM video_shares WHERE id=?", (share_id,)).fetchone())
+
+    def get_by_token(self, token: str) -> dict | None:
+        return _row(self.conn.execute(
+            "SELECT * FROM video_shares WHERE token=?", (token,)).fetchone())
+
+    def for_video(self, video_id: str | None = None) -> list[dict]:
+        if video_id:
+            cur = self.conn.execute(
+                "SELECT * FROM video_shares WHERE video_id=?"
+                " ORDER BY created_at DESC, rowid DESC", (video_id,))
+        else:
+            cur = self.conn.execute(
+                "SELECT * FROM video_shares ORDER BY created_at DESC, rowid DESC")
+        return [dict(r) for r in cur.fetchall()]
+
+    def revoke(self, share_id: str, revoked_at: float) -> bool:
+        cur = self.conn.execute(
+            "UPDATE video_shares SET revoked_at=? WHERE id=? AND revoked_at IS NULL",
+            (revoked_at, share_id))
+        self.conn.commit()
+        return cur.rowcount > 0
+
+
 class SourceCaptionRepo:
     def __init__(self, conn: sqlite3.Connection):
         self.conn = conn
