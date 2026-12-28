@@ -87,12 +87,15 @@ def login_page(error: int = 0):
 
 
 @router.post("/login")
-def login_submit(username: str = Form(""), password: str = Form("")):
+def login_submit(request: Request, username: str = Form(""), password: str = Form("")):
     user, pwd, _ = _cfg()
     if username == user and password == pwd:
         resp = RedirectResponse("/", status_code=303)
+        # HTTP 入口（如直连 8000）不能带 Secure，否则浏览器不会回传 cookie，登录会立刻被弹回登录页。
+        # HTTPS 直接访问或经 nginx 反代（X-Forwarded-Proto=https）时仍保持 Secure。
+        secure = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
         resp.set_cookie(COOKIE, _token(), httponly=True, samesite="lax",
-                        secure=True, max_age=30 * 24 * 3600, path="/")
+                        secure=secure, max_age=30 * 24 * 3600, path="/")
         return resp
     return RedirectResponse("/login?error=1", status_code=303)
 
