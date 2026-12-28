@@ -57,5 +57,12 @@ VIDLEARN_VAPID_PUBLIC_KEY=<公钥>
 VIDLEARN_VAPID_PRIVATE_KEY=<私钥>
 VIDLEARN_VAPID_SUBJECT=mailto:you@example.com
 ```
+
+> **安全提示：本地未启用登录保护时的边界**
+>
+> 任何对外（公网或局域网，含 Docker 默认 `0.0.0.0` 监听）开放的部署都必须设置 `VIDLEARN_AUTH_USER`、`VIDLEARN_AUTH_PASS` 与随机 `VIDLEARN_AUTH_SECRET`。
+> 未设置时 AuthGate 完全放行，任何访客都能访问整个工作台，并创建、列出、撤销视频分享链接（`/api/shares` 管理接口的匿名 401 限制只在启用登录保护后生效）。
+> 仅本机离线调试时才可省略这些变量；一旦对外暴露，未启用登录保护会导致整个工作台与视频分享管理接口被匿名访问。
+
 > 生成 VAPID 密钥（一次性）：
 > `python -c "import base64;from cryptography.hazmat.primitives.asymmetric import ec;from cryptography.hazmat.primitives import serialization as s;k=ec.generate_private_key(ec.SECP256R1());print('PRIVATE',base64.urlsafe_b64encode(k.private_bytes(s.Encoding.PEM,s.PrivateFormat.PKCS8,s.NoEncryption())).decode());print('PUBLIC',base64.urlsafe_b64encode(k.public_key().public_bytes(s.Encoding.X962,s.PublicFormat.UncompressedPoint)).decode())"`
