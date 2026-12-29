@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import {
   buildShareUrl,
   copyShareUrl,
+  legacyCopyToClipboard,
   COPY_FAILED_MESSAGE,
   COPY_OK_MESSAGE,
   formatShareExpiry,
@@ -59,4 +60,75 @@ test("复制成功与 clipboard 不存在 / writeText 拒绝两条失败路径",
     },
   });
   assert.deepEqual(rejected, { ok: false, message: COPY_FAILED_MESSAGE });
+});
+
+test("HTTP 非安全上下文 clipboard 缺失时走经典 DOM 回退", async () => {
+  const copied: string[] = [];
+  const ok = await copyShareUrl("http://192.144.183.46:8000/s/tok", undefined, (t) => {
+    copied.push(t);
+    return true;
+  });
+  assert.deepEqual(ok, { ok: true, message: COPY_OK_MESSAGE });
+  assert.deepEqual(copied, ["http://192.144.183.46:8000/s/tok"]);
+
+  const rejectedFallback = await copyShareUrl(
+    "http://x/s/tok",
+    { writeText: async () => { throw new Error("denied"); } },
+    () => true
+  );
+  assert.deepEqual(rejectedFallback, { ok: true, message: COPY_OK_MESSAGE });
+
+  const fallbackFailed = await copyShareUrl("http://x/s/tok", undefined, () => false);
+  assert.deepEqual(fallbackFailed, { ok: false, message: COPY_FAILED_MESSAGE });
+
+  const fallbackThrew = await copyShareUrl("http://x/s/tok", undefined, () => {
+    throw new Error("blocked");
+  });
+  assert.deepEqual(fallbackThrew, { ok: false, message: COPY_FAILED_MESSAGE });
+});
+
+test("经典 DOM 回退：临时 textarea + execCommand('copy') 并清理节点", () => {
+  const calls: string[] = [];
+  const removed: string[] = [];
+  const fakeDocument = {
+    body: {
+      appendChild: (el: any) => {
+        calls.push(`append:${el.value}`);
+      },
+      removeChild: (el: any) => {
+        removed.push(el.value);
+      },
+    },
+    createElement: (tag: string) => {
+      calls.push(`create:${tag}`);
+      return {
+        value: "",
+        style: {} as Record<string, string>,
+        setAttribute: () => {},
+        focus: () => calls.push("focus"),
+        select: () => calls.push("select"),
+        setSelectionRange: () => {},
+      };
+    },
+    execCommand: (cmd: string) => {
+      calls.push(`exec:${cmd}`);
+      return true;
+    },
+  };
+  const g = globalThis as any;
+  const prev = g.document;
+  g.document = fakeDocument;
+  try {
+    assert.equal(legacyCopyToClipboard("http://192.144.183.46:8000/s/tok"), true);
+    assert.deepEqual(calls, [
+      "create:textarea",
+      "append:http://192.144.183.46:8000/s/tok",
+      "focus",
+      "select",
+      "exec:copy",
+    ]);
+    assert.deepEqual(removed, ["http://192.144.183.46:8000/s/tok"]);
+  } finally {
+    g.document = prev;
+  }
 });

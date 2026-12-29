@@ -51,21 +51,57 @@ export interface ClipboardLike {
   writeText?: (text: string) => Promise<void> | void;
 }
 
+export type LegacyCopy = (text: string) => boolean;
+
 /**
- * 复制分享链接，同时处理两类失败：navigator.clipboard 不存在、writeText 被拒绝。
- * 失败时返回明确的可见提示文案，由界面同时给出可选中文本框兜底。
+ * 经典 DOM 复制回退：HTTP 非安全上下文下 navigator.clipboard 为 undefined，
+ * 用临时 textarea + document.execCommand('copy') 完成复制。
+ */
+export function legacyCopyToClipboard(text: string): boolean {
+  if (typeof document === "undefined" || !document.body) return false;
+  const ta = document.createElement("textarea");
+  ta.value = text;
+  ta.setAttribute("readonly", "");
+  ta.style.position = "fixed";
+  ta.style.top = "0";
+  ta.style.left = "-9999px";
+  ta.style.opacity = "0";
+  document.body.appendChild(ta);
+  try {
+    ta.focus();
+    ta.select();
+    ta.setSelectionRange(0, text.length);
+    return typeof document.execCommand === "function" && document.execCommand("copy");
+  } catch {
+    return false;
+  } finally {
+    document.body.removeChild(ta);
+  }
+}
+
+/**
+ * 复制分享链接：优先 navigator.clipboard，不可用或被拒绝时走经典 DOM 回退。
+ * 全部失败时返回明确的可见提示文案，由界面同时给出可选中文本框兜底。
  */
 export async function copyShareUrl(
   text: string,
-  clipboard?: ClipboardLike | null
+  clipboard?: ClipboardLike | null,
+  legacyCopy?: LegacyCopy | null
 ): Promise<CopyOutcome> {
-  if (!clipboard || typeof clipboard.writeText !== "function") {
-    return { ok: false, message: COPY_FAILED_MESSAGE };
+  if (clipboard && typeof clipboard.writeText === "function") {
+    try {
+      await clipboard.writeText(text);
+      return { ok: true, message: COPY_OK_MESSAGE };
+    } catch {
+      // writeText 被拒绝（常见于非安全上下文或被浏览器策略拦截），继续尝试经典 DOM 回退
+    }
   }
-  try {
-    await clipboard.writeText(text);
-    return { ok: true, message: COPY_OK_MESSAGE };
-  } catch {
-    return { ok: false, message: COPY_FAILED_MESSAGE };
+  if (typeof legacyCopy === "function") {
+    try {
+      if (legacyCopy(text)) return { ok: true, message: COPY_OK_MESSAGE };
+    } catch {
+      // 回退同样失败，落到统一失败文案
+    }
   }
+  return { ok: false, message: COPY_FAILED_MESSAGE };
 }

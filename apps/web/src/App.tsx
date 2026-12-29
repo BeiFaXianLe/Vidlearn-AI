@@ -4,6 +4,7 @@ import { mergeDyPage } from "./douyinFavPaging";
 import {
   buildShareUrl,
   copyShareUrl,
+  legacyCopyToClipboard,
   formatShareExpiry,
   formatShareTime,
   shareState,
@@ -1457,7 +1458,7 @@ function ShareModal({ videoId, onClose, show }: {
     } catch {
       clipboard = undefined;
     }
-    const outcome = await copyShareUrl(url, clipboard);
+    const outcome = await copyShareUrl(url, clipboard, legacyCopyToClipboard);
     setCopyMsg({ ok: outcome.ok, text: outcome.message });
     if (!outcome.ok && shareInputRef.current) {
       shareInputRef.current.focus();
