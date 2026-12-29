@@ -1,3 +1,4 @@
+import Extensions from "./Extensions";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, askQa, fmtSize, fmtTime, mergeCues, type Video, type MediaAsset, type Segment, type Collection, type VideoShare } from "./api";
 import { mergeDyPage } from "./douyinFavPaging";
@@ -18,7 +19,7 @@ function platLabel(p?: string): string {
   return p === "bilibili" ? "B站" : p === "douyin" ? "抖音" : p === "document" ? "文档" : "本地";
 }
 
-type View = { name: "home" } | { name: "detail"; id: string } | { name: "tasks" } | { name: "settings" };
+type View = { name: "home" } | { name: "detail"; id: string } | { name: "tasks" } | { name: "settings" } | { name: "library" };
 
 export default function App() {
   const [view, setView] = useState<View>({ name: "home" });
@@ -122,7 +123,7 @@ export default function App() {
           <span className="navtext">我的收藏</span>
           {favCount > 0 && <span className="count">{favCount}</span>}
         </button>
-        <button className="nav" onClick={() => show("知识库将在后续版本开放")}>
+        <button className={"nav" + (view.name === "library" ? " active" : "")} onClick={() => setView({ name: "library" })}>
           <span className="ico">▤</span>
           <span className="navtext">我的知识库</span>
         </button>
@@ -160,7 +161,7 @@ export default function App() {
       <main className="main">
         <div className="topbar">
           <div className="crumb">
-            工作空间　/　<span>{view.name === "home" ? "视频首页" : view.name === "tasks" ? "任务管理" : view.name === "settings" ? "设置" : "学习工作台"}</span>
+            工作空间　/　<span>{view.name === "home" ? "视频首页" : view.name === "tasks" ? "任务管理" : view.name === "settings" ? "设置" : view.name === "library" ? "我的知识库" : "学习工作台"}</span>
           </div>
           <div className="top-actions">
             <button className="btn primary" onClick={() => setImportOpen(true)}>
@@ -189,6 +190,10 @@ export default function App() {
           />
         ) : view.name === "settings" ? (
           <SettingsPage show={show} />
+        ) : view.name === "library" ? (
+          <div className="setmain" style={{maxWidth: 820, margin: "24px auto", padding: "0 20px"}}>
+            <Extensions slot="library" manage={() => setView({ name: "settings" })} />
+          </div>
         ) : (
           <Detail id={view.id} onBack={() => window.history.back()} show={show} />
         )}
@@ -1032,6 +1037,7 @@ function Detail({ id, onBack, show }: { id: string; onBack: () => void; show: (m
             ⓘ 本地播放（HTTP Range 支持拖动）· 编码 {media?.video_codec || "?"} {media ? `${media.width}x${media.height}` : ""}
           </div>
 
+          <Extensions key={id} slot="player" videoId={id} seek={media && !mediaError ? seek : undefined} />
           <div className="sectionline">
             <h2>学习信息</h2>
             <span className="muted">自动保存学习进度</span>

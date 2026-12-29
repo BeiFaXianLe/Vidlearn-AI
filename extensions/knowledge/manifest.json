@@ -1,0 +1,21 @@
+{
+  "id": "knowledge",
+  "name": "个人知识库",
+  "version": "1.0.0",
+  "host_api": 1,
+  "permissions": ["storage"],
+  "optional": [],
+  "provides": ["match.v1"],
+  "actions": [{
+    "id": "records",
+    "title": "记录经历或查看知识库",
+    "slot": "settings",
+    "library": true,
+    "fields": [
+      {"id": "project", "label": "项目与本人职责", "required": false},
+      {"id": "skill", "label": "已掌握的做法（完整短句）", "required": false},
+      {"id": "goal", "label": "学习目标（一个关键词）", "required": false},
+      {"id": "filter", "label": "搜索已有记录，查询时请将其余项留空", "required": false}
+    ]
+  }]
+}

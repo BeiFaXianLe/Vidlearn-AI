@@ -81,7 +81,7 @@ class AuthGate(BaseHTTPMiddleware):
         if request.cookies.get(COOKIE) == _token():
             return await call_next(request)
         if path.startswith("/api/"):
-            return JSONResponse({"detail": "未登录"}, status_code=401)
+            return JSONResponse({"detail": "未登录"}, status_code=401, headers={"Cache-Control": "no-store"})
         return RedirectResponse("/login", status_code=302)
 
 

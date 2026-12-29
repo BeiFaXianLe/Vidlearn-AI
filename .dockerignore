@@ -13,3 +13,4 @@ jieba.cache
 docs
 tests
 deploy/docker-compose.yml
+extensions

@@ -8,6 +8,8 @@
 
 ---
 
+[可选插件安装与数据备份](extensions/README.md) · 个人知识库和视频精看可独立安装，默认关闭。
+
 ## 1. 安装与部署
 
 支持三种方式：**Windows 一键脚本**、**Linux 裸机 + systemd**、**Docker**。

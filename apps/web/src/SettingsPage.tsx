@@ -1,3 +1,4 @@
+import Extensions from "./Extensions";
 import { useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { enablePush, disablePush } from "./push";
@@ -31,7 +32,7 @@ const CHANNELS = [
 ];
 
 export default function SettingsPage({ show }: { show: (m: string) => void }) {
-  const [section, setSection] = useState<"auth" | "career" | "cost">("auth");
+  const [section, setSection] = useState<"auth" | "career" | "cost" | "extensions">("auth");
   const [cred, setCred] = useState<Record<string, CredInfo>>({});
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [tab, setTab] = useState<"bilibili" | "douyin">("bilibili");
@@ -312,9 +313,16 @@ export default function SettingsPage({ show }: { show: (m: string) => void }) {
             <span>费用提醒</span>
             <i className={"mini-dot" + (autoSummaryOn ? " on" : "")} />
           </button>
+          <button
+            className={"setnav-item" + (section === "extensions" ? " active" : "")}
+            onClick={() => setSection("extensions")}
+          >
+            <span>插件管理</span>
+          </button>
         </nav>
 
         <div className="setmain">
+          {section === "extensions" && <Extensions slot="settings" />}
           {section === "auth" && (
             <section aria-labelledby="auth-title">
               <div className="sec-head">
