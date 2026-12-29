@@ -758,16 +758,21 @@ def test_i_invalid_token_shapes(local_env):
     assert env.anon.get(f"/s/{share['token']}").status_code == 200, "合法 token 仍应可用"
 
 
-def test_i_empty_token_never_returns_workbench_index(local_env):
+def test_i_empty_token_never_returns_workbench_index(local_env, tmp_path, monkeypatch):
     """空 token 路径不得返回工作台 index.html。
 
     用裸 ASGI scope 发请求：httpx 会把 `//s/` 当成 network-path reference
     解析成 http://s/（path 变成 /），那是客户端 artifact，不能用来测应用。
     """
     env = local_env
+    dist = tmp_path / "web-dist"
+    dist.mkdir()
+    index_text = '<!doctype html><div id="root">workbench-fixture</div>'
+    (dist / "index.html").write_text(index_text, encoding="utf-8")
+    monkeypatch.setenv("VIDLEARN_WEB_DIST", str(dist))
     index = env.client.get("/")
-    index_text = index.text
     assert index.status_code == 200, "基线: 首页应 200"
+    assert index.text == index_text
 
     for p in ("/s/", "/s", "/api/share/", "//s/", "/s//", "/s/."):
         status, hdrs, body = raw_request(env.app, "GET", p)
