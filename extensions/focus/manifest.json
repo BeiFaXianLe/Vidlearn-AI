@@ -1,0 +1,17 @@
+{
+  "id": "focus",
+  "name": "视频精看",
+  "version": "1.0.0",
+  "host_api": 1,
+  "permissions": ["subtitles"],
+  "optional": ["match.v1"],
+  "provides": [],
+  "actions": [{
+    "id": "search",
+    "title": "定位值得看的字幕",
+    "slot": "player",
+    "fields": [
+      {"id": "query", "label": "关键词（多个用空格分隔，留空按已授权的学习目标查找）", "required": false}
+    ]
+  }]
+}

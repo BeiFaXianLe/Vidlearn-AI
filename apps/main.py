@@ -84,6 +84,7 @@ from apps.api_push import router as push_router  # noqa: E402
 from apps.api_login_qr import router as login_qr_router  # noqa: E402
 from apps.api_share import public_router as share_public_router  # noqa: E402
 from apps.api_share import router as share_router  # noqa: E402
+from apps.api_extensions import router as extensions_router  # noqa: E402
 
 app.include_router(s2_router)
 app.include_router(s3_router)
@@ -98,6 +99,7 @@ app.include_router(s10_router)
 app.include_router(s11_docs_router)
 app.include_router(push_router)
 app.include_router(login_qr_router)
+app.include_router(extensions_router)
 app.include_router(share_router)
 app.include_router(share_public_router)
 
