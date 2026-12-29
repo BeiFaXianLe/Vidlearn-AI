@@ -52,3 +52,6 @@ Thumbs.db
 desktop.ini
 .idea/
 .vscode/
+
+# flow runtime state
+.agent/

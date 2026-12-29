@@ -142,6 +142,30 @@ def _pick_play_urls(video: dict) -> list[str]:
     return urls
 
 
+async def _launch_browser_context(p, launch_options: dict, ctx_options: dict, *,
+                                  profile_dir: str | None = None,
+                                  cookies: dict[str, str] | None = None):
+    """启动浏览器上下文，返回 ``(browser, ctx)``。
+
+    有 Cookie 时优先用干净的临时上下文（经 add_cookies 注入登录态）：
+    持久 profile 会带上历史风控指纹，实测容易被抖音导到验证码中间页。
+    仅在没有 Cookie 时才回退到持久 profile；持久上下文没有独立 browser，
+    返回的 browser 为 None。
+    """
+    if cookies:
+        browser = await p.chromium.launch(**launch_options)
+        ctx = await browser.new_context(**ctx_options)
+        return browser, ctx
+    if profile_dir:
+        Path(profile_dir).mkdir(parents=True, exist_ok=True)
+        ctx = await p.chromium.launch_persistent_context(
+            str(profile_dir), **launch_options, **ctx_options)
+        return None, ctx
+    browser = await p.chromium.launch(**launch_options)
+    ctx = await browser.new_context(**ctx_options)
+    return browser, ctx
+
+
 async def _capture_aweme_detail(url: str, *, browser_path: str | None = None,
                                 timeout_ms: int = 30000, profile_dir: str | None = None,
                                 cookies: dict[str, str] | None = None) -> dict:
@@ -167,13 +191,9 @@ async def _capture_aweme_detail(url: str, *, browser_path: str | None = None,
             launch_options["executable_path"] = bp
         browser = None
         try:
-            if profile_dir:
-                Path(profile_dir).mkdir(parents=True, exist_ok=True)
-                ctx = await p.chromium.launch_persistent_context(
-                    str(profile_dir), **launch_options, **ctx_options)
-            else:
-                browser = await p.chromium.launch(**launch_options)
-                ctx = await browser.new_context(**ctx_options)
+            browser, ctx = await _launch_browser_context(
+                p, launch_options, ctx_options,
+                profile_dir=profile_dir, cookies=cookies)
         except Exception as e:
             raise DouyinResolveError("internal", f"启动浏览器失败：{str(e)[:120]}")
         # 注入已保存的抖音 Cookie（若有）
@@ -304,7 +324,8 @@ async def resolve_article(url: str, *, browser_path: str | None = None,
 # 抖音 web 接口（collects/list、collects/video/list）需要 a_bogus 运行时签名，
 # 裸 HTTP 必被 403。这里复用浏览器通道：打开「我的收藏」页面，让真实浏览器
 # 完成签名与风控，再拦截页面自己发出的这两个接口 JSON。
-COLLECT_PAGE_URL = "https://www.douyin.com/user/self?showTab=collect"
+COLLECT_PAGE_URL = ("https://www.douyin.com/user/self?showTab=favorite_collection"
+                    "&showSubTab=favorite_folder")
 _COLLECTS_LIST_API = "collects/list"
 _COLLECTS_VIDEO_API = "collects/video/list"
 # 页码游标的合理上限：超过它的 cursor 视为认不出的游标（如历史 max_cursor 时间戳），
@@ -323,9 +344,9 @@ def _first(d: dict, *keys, default=None):
 
 def _parse_collect_folders(payload: dict) -> list[dict]:
     """解析收藏夹（收藏合集/收藏夹）列表响应。"""
-    infos = _first(payload or {}, "collects_infos", "collects", "data")
+    infos = _first(payload or {}, "collects_list", "collects_infos", "collects", "data")
     if isinstance(infos, dict):          # 少数版本包在 data 下
-        infos = _first(infos, "collects_infos", "collects", default=[])
+        infos = _first(infos, "collects_list", "collects_infos", "collects", default=[])
     folders: list[dict] = []
     for f in (infos or []):
         if not isinstance(f, dict):
@@ -340,6 +361,17 @@ def _parse_collect_folders(payload: dict) -> list[dict]:
             "cover": _first(f, "cover_url", "cover", default=""),
         })
     return folders
+
+
+def _folder_title_for(payload: dict | None, collects_id: str | None) -> str | None:
+    """按 collects_id 从 collects/list 响应里查收藏夹标题；找不到返回 None。"""
+    target = str(collects_id).strip() if collects_id is not None else ""
+    if not target or not isinstance(payload, dict):
+        return None
+    for folder in _parse_collect_folders(payload):
+        if folder["id"] == target:
+            return folder["title"]
+    return None
 
 
 def _parse_collect_videos(payload: dict) -> dict:
@@ -430,12 +462,11 @@ async def fetch_collect_videos(collects_id: str, *, cursor: int = 0, count: int 
     if page_index is None:
         # 认不出的游标不能"猜"成首屏：给空页收口，让前端停止翻页
         return {"items": [], "has_more": False, "cursor": 0}
-    url = (f"https://www.douyin.com/user/self?showTab=collect"
-           f"&collects_id={collects_id}")
+    url = f"{COLLECT_PAGE_URL}&collects_id={collects_id}"
     pages = await _open_collect_videos_pages(
         url, page_index,
         browser_path=browser_path, profile_dir=profile_dir,
-        cookies=cookies, timeout_ms=timeout_ms)
+        cookies=cookies, timeout_ms=timeout_ms, collects_id=collects_id)
     if not pages:
         raise DouyinResolveError(
             "need_login", "未读取到收藏夹内容：请先登录抖音，或稍后重试（可能被风控）")
@@ -502,6 +533,20 @@ def _request_cursor(url: str) -> str:
             if k is not None:
                 return k
     return "0"
+
+
+def _request_collects_id(url: str) -> str | None:
+    """从请求 URL 的 query 里取收藏夹 id（collects_id，兼容 collect_id）。"""
+    try:
+        q = parse_qs(urlparse(url or "").query)
+    except Exception:
+        return None
+    for name in ("collects_id", "collect_id"):
+        for raw in (q.get(name) or []):
+            s = str(raw).strip()
+            if s:
+                return s
+    return None
 
 
 def _next_cursor(payload: dict) -> str | None:
@@ -622,7 +667,8 @@ async def _scroll_to_bottom(page) -> None:
 async def _open_collect_videos_pages(page_url: str, need_index: int, *,
                                      browser_path: str | None, profile_dir: str | None,
                                      cookies: dict[str, str] | None,
-                                     timeout_ms: int) -> list[dict]:
+                                     timeout_ms: int,
+                                     collects_id: str | None = None) -> list[dict]:
     """打开收藏夹页并滚动触发 collects/video/list，返回**按页游标排好序**的页列表。
 
     返回列表第 0 项是首屏；页序由 ``_pages_from_entries`` 按「响应 cursor 链」
@@ -635,11 +681,20 @@ async def _open_collect_videos_pages(page_url: str, need_index: int, *,
     ensure_playwright_temp()
     from playwright.async_api import async_playwright
 
+    target_id = str(collects_id).strip() if collects_id not in (None, "") else None
+    if not target_id:
+        target_id = _request_collects_id(page_url)
+
     entries: list[dict] = []
     seen: set[tuple] = set()
+    folders_payload: dict | None = None
 
     def _capture(req_url: str, data: dict) -> None:
         """记录一次响应：键是「请求本页时用的 cursor」，并用指纹去重。"""
+        if target_id:
+            req_cid = _request_collects_id(req_url)
+            if req_cid is not None and req_cid != target_id:
+                return                  # 其它收藏夹的预取/残留响应：不属于目标收藏夹
         key = _request_cursor(req_url)
         sig = (key, _page_signature(data))
         if sig in seen:                 # 同一页被重试/视图重绘重复返回时只记一次
@@ -660,13 +715,9 @@ async def _open_collect_videos_pages(page_url: str, need_index: int, *,
         ctx = None
         try:
             try:
-                if profile_dir:
-                    Path(profile_dir).mkdir(parents=True, exist_ok=True)
-                    ctx = await p.chromium.launch_persistent_context(
-                        str(profile_dir), **launch_options, **ctx_options)
-                else:
-                    browser = await p.chromium.launch(**launch_options)
-                    ctx = await browser.new_context(**ctx_options)
+                browser, ctx = await _launch_browser_context(
+                    p, launch_options, ctx_options,
+                    profile_dir=profile_dir, cookies=cookies)
             except Exception as e:  # noqa: BLE001
                 raise DouyinResolveError("internal", f"启动浏览器失败：{str(e)[:120]}")
             if cookies:
@@ -680,6 +731,20 @@ async def _open_collect_videos_pages(page_url: str, need_index: int, *,
             page = await ctx.new_page() if not ctx.pages else ctx.pages[0]
 
             async def on_resp(resp):
+                nonlocal folders_payload
+                if _COLLECTS_LIST_API in resp.url and folders_payload is None:
+                    try:
+                        if "json" not in (resp.headers.get("content-type", "") or ""):
+                            return
+                        txt = await resp.text()
+                        if not txt or len(txt) < 2:
+                            return
+                        data = json.loads(txt)
+                        if isinstance(data, dict):
+                            folders_payload = data
+                    except Exception:
+                        pass
+                    return
                 if _COLLECTS_VIDEO_API not in resp.url:
                     return
                 try:
@@ -707,6 +772,33 @@ async def _open_collect_videos_pages(page_url: str, need_index: int, *,
 
             steps = max(1, timeout_ms // 300)
 
+            # 页面 URL 里的 collects_id 不会自动选中收藏夹：等 collects/list 响应
+            # 拿到目标收藏夹标题，点击卡片进入详情才会触发 cursor=10/20 的翻页请求
+            if target_id:
+                for _ in range(steps):
+                    if folders_payload is not None:
+                        break
+                    await asyncio.sleep(0.3)
+                title = _folder_title_for(folders_payload, target_id)
+                if title:
+                    try:
+                        await page.evaluate(
+                            """async (title) => {
+                                for (let i = 0; i < 40; i++) {
+                                    const li = [...document.querySelectorAll('li')].find(li => {
+                                        const p = li.querySelector('p');
+                                        return p && p.textContent.trim() === title;
+                                    });
+                                    if (li) { const p = li.querySelector('p'); if (p) { p.click(); return true; } }
+                                    await new Promise(r => setTimeout(r, 100));
+                                }
+                                return false;
+                            }""",
+                            title,
+                        )
+                    except Exception:
+                        pass
+
             async def _wait_entries(before: int, ticks: int) -> None:
                 """等待新响应，最多 ticks 个 0.3s（按响应用量而非页序判断）。"""
                 for _ in range(max(1, ticks)):
@@ -725,7 +817,8 @@ async def _open_collect_videos_pages(page_url: str, need_index: int, *,
                     except Exception:
                         pass
 
-            wait_ticks = max(3, min(10, steps // 10))
+            # 冷启动/慢响应时下一页可能晚于 3s 才到，等待窗口放宽到每 5 步给 1 tick
+            wait_ticks = max(3, min(20, steps // 5))
             max_scrolls = max(need_index + 3, 3)
             # 总时长预算：逐屏滚动是 O(页数)，异常大的页码也不能把浏览器一直占着
             scroll_deadline = time.monotonic() + max(20.0, (timeout_ms / 1000.0) * 2)
@@ -786,13 +879,9 @@ async def _open_collect_page(api_keyword: str, page_url: str, captured: dict, *,
         ctx = None
         try:
             try:
-                if profile_dir:
-                    Path(profile_dir).mkdir(parents=True, exist_ok=True)
-                    ctx = await p.chromium.launch_persistent_context(
-                        str(profile_dir), **launch_options, **ctx_options)
-                else:
-                    browser = await p.chromium.launch(**launch_options)
-                    ctx = await browser.new_context(**ctx_options)
+                browser, ctx = await _launch_browser_context(
+                    p, launch_options, ctx_options,
+                    profile_dir=profile_dir, cookies=cookies)
             except Exception as e:  # noqa: BLE001
                 raise DouyinResolveError("internal", f"启动浏览器失败：{str(e)[:120]}")
             if cookies:

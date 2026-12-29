@@ -13,6 +13,7 @@ from apps.adapters import adapter_from_settings, resolve_adapter
 from apps.adapters.base import AcquireError, FetchOpts
 from apps.adapters.bilibili import BilibiliAdapter
 from apps.adapters.douyin import DouyinAdapter
+from apps.adapters.source_url import NormalizedSource
 from apps.core.acquire import AcquisitionManager
 from apps.core.credentials import CredentialError, FileCredentialProvider
 from apps.core.logging_setup import get_logger
@@ -33,11 +34,11 @@ def _cred(request: Request) -> FileCredentialProvider:
 
 
 class ProbeIn(BaseModel):
-    source: str
+    source: NormalizedSource
 
 
 class ImportIn(BaseModel):
-    source: str
+    source: NormalizedSource
     max_height: int | None = None
     download_sections: str | None = None
 

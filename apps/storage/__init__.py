@@ -10,11 +10,12 @@ from apps.storage.repositories import (
     SettingsRepo,
     SourceCaptionRepo,
     VideoRepo,
+    VideoShareRepo,
 )
 
 __all__ = [
     "SCHEMA_VERSION", "connect", "init_db", "migrate",
-    "VideoRepo", "MediaAssetRepo", "SourceCaptionRepo", "SegmentRepo", "SettingsRepo",
+    "VideoRepo", "VideoShareRepo", "MediaAssetRepo", "SourceCaptionRepo", "SegmentRepo", "SettingsRepo",
     "DocumentRepo",
     "CollectionRepo", "GlossaryRepo", "CaptionChangeRepo", "CaptionQCRepo", "extract_candidates",
 ]

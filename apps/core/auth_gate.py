@@ -8,12 +8,21 @@ from __future__ import annotations
 import hashlib
 import hmac
 import os
+import re
 
 from fastapi import APIRouter, Form, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 
 COOKIE = "vl_session"
+
+# 匿名公开分享路径（仅 GET/HEAD）：/s/{token}、/api/share/{token}、/api/share/{token}/media。
+# 管理端 /api/shares 及 /api/share 的其他方法绝不在此列。
+PUBLIC_SHARE_RE = re.compile(r"^/s/[^/]+$|^/api/share/[^/]+(?:/media)?$")
+
+
+def is_public_share_request(method: str, path: str) -> bool:
+    return method in ("GET", "HEAD") and bool(PUBLIC_SHARE_RE.match(path))
 
 
 def _cfg() -> tuple[str, str, str]:
@@ -67,6 +76,8 @@ class AuthGate(BaseHTTPMiddleware):
         if (path == "/login" or path.startswith("/assets") or path == "/api/health"
                 or path in ("/manifest.webmanifest", "/sw.js") or path.startswith("/icons")):
             return await call_next(request)
+        if is_public_share_request(request.method, path):
+            return await call_next(request)
         if request.cookies.get(COOKIE) == _token():
             return await call_next(request)
         if path.startswith("/api/"):
@@ -87,12 +98,15 @@ def login_page(error: int = 0):
 
 
 @router.post("/login")
-def login_submit(username: str = Form(""), password: str = Form("")):
+def login_submit(request: Request, username: str = Form(""), password: str = Form("")):
     user, pwd, _ = _cfg()
     if username == user and password == pwd:
         resp = RedirectResponse("/", status_code=303)
+        # HTTP 入口（如直连 8000）不能带 Secure，否则浏览器不会回传 cookie，登录会立刻被弹回登录页。
+        # HTTPS 直接访问或经 nginx 反代（X-Forwarded-Proto=https）时仍保持 Secure。
+        secure = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
         resp.set_cookie(COOKIE, _token(), httponly=True, samesite="lax",
-                        secure=True, max_age=30 * 24 * 3600, path="/")
+                        secure=secure, max_age=30 * 24 * 3600, path="/")
         return resp
     return RedirectResponse("/login?error=1", status_code=303)
 

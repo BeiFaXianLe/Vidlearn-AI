@@ -12,11 +12,12 @@ from apps.adapters.base import (
 from apps.adapters.bilibili import BilibiliAdapter
 from apps.adapters.douyin import DouyinAdapter
 from apps.adapters.local_file import LocalFileAdapter
+from apps.adapters.source_url import detect_platform, normalize_source
 
 __all__ = [
     "AcquireError", "ErrorCode", "FetchOpts", "MediaResult", "VideoAdapter", "VideoMeta",
     "BilibiliAdapter", "DouyinAdapter", "LocalFileAdapter", "resolve_adapter",
-    "adapter_from_settings",
+    "adapter_from_settings", "normalize_source", "detect_platform",
 ]
 
 
@@ -31,15 +32,15 @@ def resolve_adapter(source: str, *, yt_dlp: str = "yt-dlp", ffprobe: str = "ffpr
 
     bili_transport 控制 B站 的获取通道（auto/ytdlp/api），见 apps/adapters/bili_transport.py。
     """
-    s = (source or "").strip()
-    if ("bilibili.com" in s or "b23.tv" in s or "bili2233.cn" in s
-            or s.upper().startswith("BV") or "/video/BV" in s):
+    s = normalize_source(source)
+    platform = detect_platform(s)
+    if platform == "bilibili":
         return BilibiliAdapter(yt_dlp_path=yt_dlp, ffprobe=ffprobe,
                                cookie_provider=cookie_provider,
                                cookie_tmp_dir=cookie_tmp_dir,
                                transport=bili_transport, ffmpeg=ffmpeg,
                                max_quality=bili_api_quality)
-    if "douyin.com" in s or "iesdouyin.com" in s:
+    if platform == "douyin":
         return DouyinAdapter(yt_dlp_path=yt_dlp, ffprobe=ffprobe,
                              cookie_provider=cookie_provider,
                              cookie_tmp_dir=cookie_tmp_dir,

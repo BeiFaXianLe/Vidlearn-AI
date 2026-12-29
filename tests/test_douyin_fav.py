@@ -32,6 +32,28 @@ def test_parse_collect_folders_shape():
     assert folders[0]["title"] == "默认收藏" and folders[0]["count"] == 12
 
 
+def test_parse_collect_folders_collects_list():
+    """2026-12 实测响应：收藏夹列表在 collects_list 字段。"""
+    payload = {
+        "status_code": 0,
+        "collects_list": [
+            {"collects_id": "801", "collects_name": "我的收藏夹", "total_number": 7,
+             "cover_url": "http://cover.jpg"},
+            {"collects_id": "", "collects_name": "无ID应跳过", "total_number": 1},
+        ],
+        "has_more": 0,
+        "cursor": 0,
+    }
+    folders = douyin_browser._parse_collect_folders(payload)
+    assert folders == [{"id": "801", "title": "我的收藏夹", "count": 7,
+                        "cover": "http://cover.jpg"}]
+
+
+def test_parse_collect_folders_collects_list_null():
+    """空收藏夹时 collects_list 为 null，返回空列表且不报错。"""
+    assert douyin_browser._parse_collect_folders({"collects_list": None}) == []
+
+
 def test_parse_collect_folders_alternate_fields():
     # 兼容不同版本字段名
     payload = {"data": {"collects": [
@@ -80,6 +102,47 @@ def _vpage(*ids, has_more=True, cursor=0):
             for i in ids
         ],
     }
+
+
+@pytest.mark.asyncio
+async def test_fetch_collect_folders_uses_favorites_folder_tab(monkeypatch):
+    """收藏夹页必须用 favorite_collection/favorite_folder 参数，旧的 showTab=collect 不再触发接口。"""
+    seen = {}
+
+    async def fake_open(api_keyword, page_url, captured, **kw):
+        seen["api"] = api_keyword
+        seen["url"] = page_url
+        captured["folders"] = {
+            "status_code": 0,
+            "collects_list": [
+                {"collects_id": "701", "collects_name": "默认收藏", "total_number": 2},
+            ],
+        }
+
+    monkeypatch.setattr(douyin_browser, "_open_collect_page", fake_open)
+    r = await douyin_browser.fetch_collect_folders()
+    assert seen["api"] == douyin_browser._COLLECTS_LIST_API
+    assert "showTab=favorite_collection" in seen["url"]
+    assert "showSubTab=favorite_folder" in seen["url"]
+    assert r["folders"] == [{"id": "701", "title": "默认收藏", "count": 2, "cover": ""}]
+
+
+@pytest.mark.asyncio
+async def test_fetch_collect_videos_uses_favorites_folder_tab(monkeypatch):
+    """收藏夹内视频页同样用新 tab 参数，并保留 collects_id。"""
+    monkeypatch.setattr(douyin_browser, "playwright_available", lambda: True)
+    seen = {}
+
+    async def fake_pages(url, need_index, **kw):
+        seen["url"] = url
+        return [_vpage("1", has_more=False)]
+
+    monkeypatch.setattr(douyin_browser, "_open_collect_videos_pages", fake_pages)
+    r = await douyin_browser.fetch_collect_videos("999", cursor=0)
+    assert "showTab=favorite_collection" in seen["url"]
+    assert "showSubTab=favorite_folder" in seen["url"]
+    assert "collects_id=999" in seen["url"]
+    assert [it["aweme_id"] for it in r["items"]] == ["1"]
 
 
 @pytest.mark.asyncio
@@ -316,6 +379,30 @@ def test_request_cursor_parsing():
     assert douyin_browser._request_cursor("") == "0"
 
 
+def test_request_collects_id_parsing():
+    """从请求 URL 取收藏夹 id：兼容 collects_id / collect_id，缺失或为空返回 None。"""
+    base = "https://www.douyin.com/aweme/v1/web/collects/video/list/"
+    assert douyin_browser._request_collects_id(
+        base + "?collects_id=7721585191382374186&cursor=0") == "7721585191382374186"
+    assert douyin_browser._request_collects_id(base + "?collect_id=701") == "701"
+    assert douyin_browser._request_collects_id(base + "?cursor=20") is None
+    assert douyin_browser._request_collects_id(base + "?collects_id=") is None
+    assert douyin_browser._request_collects_id("") is None
+
+
+def test_folder_title_for_lookup():
+    """按 collects_id 从 collects/list 响应里找收藏夹标题。"""
+    payload = {"status_code": 0, "collects_list": [
+        {"collects_id": "701", "collects_name": "生活"},
+        {"collects_id": "702", "collects_name": "科技"},
+    ]}
+    assert douyin_browser._folder_title_for(payload, "702") == "科技"
+    assert douyin_browser._folder_title_for(payload, 702) == "科技"
+    assert douyin_browser._folder_title_for(payload, "999") is None
+    assert douyin_browser._folder_title_for(None, "702") is None
+    assert douyin_browser._folder_title_for({"collects_list": None}, "702") is None
+
+
 @pytest.mark.asyncio
 async def test_fetch_collect_videos_legacy_timestamp_cursor(monkeypatch):
     """认不出的游标（旧 max_cursor 时间戳）返回空页，绝不回退首屏（P2）。"""
@@ -330,6 +417,92 @@ async def test_fetch_collect_videos_legacy_timestamp_cursor(monkeypatch):
     r = await douyin_browser.fetch_collect_videos("999", cursor=1699999999999)
     assert r == {"items": [], "has_more": False, "cursor": 0}
     assert "hit" not in called        # 根本不该打开浏览器
+
+
+# ---------------- 浏览器上下文选择（有 Cookie 时用干净上下文） ----------------
+class _LaunchProbeBrowser:
+    def __init__(self, ctx):
+        self.ctx = ctx
+        self.new_context_kw = None
+        self.closed = False
+
+    async def new_context(self, **kw):
+        self.new_context_kw = kw
+        return self.ctx
+
+    async def close(self):
+        self.closed = True
+
+
+class _LaunchProbeChromium:
+    def __init__(self, ctx):
+        self.ctx = ctx
+        self.launch_calls: list[dict] = []
+        self.persistent_calls: list[tuple] = []
+        self.browsers: list[_LaunchProbeBrowser] = []
+
+    async def launch(self, **kw):
+        self.launch_calls.append(kw)
+        browser = _LaunchProbeBrowser(self.ctx)
+        self.browsers.append(browser)
+        return browser
+
+    async def launch_persistent_context(self, path, **kw):
+        self.persistent_calls.append((path, kw))
+        return self.ctx
+
+
+class _LaunchProbe:
+    def __init__(self, ctx):
+        self.chromium = _LaunchProbeChromium(ctx)
+
+
+@pytest.mark.asyncio
+async def test_launch_browser_context_cookies_use_fresh_context(tmp_path):
+    """有 Cookie 时即使传了 profile_dir，也要用干净上下文（持久 profile 易进验证码页）。"""
+    ctx = object()
+    probe = _LaunchProbe(ctx)
+    profile = tmp_path / "profile"
+    browser, got_ctx = await douyin_browser._launch_browser_context(
+        probe, {"headless": True}, {"locale": "zh-CN"},
+        profile_dir=str(profile), cookies={"sessionid": "abc"})
+    assert probe.chromium.launch_calls == [{"headless": True}]
+    assert probe.chromium.persistent_calls == []
+    assert probe.chromium.browsers == [browser]
+    assert browser.new_context_kw == {"locale": "zh-CN"}
+    assert got_ctx is ctx
+    assert not profile.exists()
+
+
+@pytest.mark.asyncio
+async def test_launch_browser_context_profile_without_cookies(tmp_path):
+    """没有 Cookie 时才回退到持久 profile。"""
+    ctx = object()
+    probe = _LaunchProbe(ctx)
+    profile = tmp_path / "profile"
+    browser, got_ctx = await douyin_browser._launch_browser_context(
+        probe, {"headless": True}, {"locale": "zh-CN"},
+        profile_dir=str(profile), cookies=None)
+    assert probe.chromium.launch_calls == []
+    assert browser is None
+    assert got_ctx is ctx
+    assert profile.is_dir()
+    assert probe.chromium.persistent_calls == [
+        (str(profile), {"headless": True, "locale": "zh-CN"})]
+
+
+@pytest.mark.asyncio
+async def test_launch_browser_context_fresh_without_profile_or_cookies():
+    """既无 Cookie 也无 profile 时用全新的 launch + new_context。"""
+    ctx = object()
+    probe = _LaunchProbe(ctx)
+    browser, got_ctx = await douyin_browser._launch_browser_context(
+        probe, {"headless": True}, {"locale": "zh-CN"})
+    assert len(probe.chromium.launch_calls) == 1
+    assert probe.chromium.persistent_calls == []
+    assert probe.chromium.browsers == [browser]
+    assert browser.new_context_kw == {"locale": "zh-CN"}
+    assert got_ctx is ctx
 
 
 # ---------------- 回放式集成测试（假 Playwright，不启动真实浏览器） ----------------
@@ -357,11 +530,13 @@ class _FakeMouse:
 class _FakePage:
     """按「阶段批次」回放响应：goto/reload 发第 0 批，每次滚动发下一批。"""
 
-    def __init__(self, batches, *, fail_scroll=False):
+    def __init__(self, batches, *, fail_scroll=False, click_error=False):
         self.batches = list(batches)
         self.fail_scroll = fail_scroll
+        self.click_error = click_error
         self.handlers: list = []
         self.scrolls = 0
+        self.clicked_texts: list[str] = []
         self.mouse = _FakeMouse()
 
     def on(self, event, handler):
@@ -374,7 +549,13 @@ class _FakePage:
     async def reload(self, **kw):
         await self._emit(0)
 
-    async def evaluate(self, script):
+    async def evaluate(self, script, arg=None):
+        if arg is not None:
+            # 页面内点击收藏夹标题：记录点击文本，不滚动、不触发新批次
+            if self.click_error:
+                raise RuntimeError("点击失败")
+            self.clicked_texts.append(arg)
+            return True
         if self.fail_scroll:
             raise RuntimeError("滚动失败")
         self.scrolls += 1
@@ -414,8 +595,10 @@ class _FakeBrowser:
     def __init__(self, ctx):
         self.ctx = ctx
         self.closed = False
+        self.new_context_calls: list[dict] = []
 
     async def new_context(self, **kw):
+        self.new_context_calls.append(kw)
         return self.ctx
 
     async def close(self):
@@ -423,17 +606,21 @@ class _FakeBrowser:
 
 
 def _install_fake_playwright(monkeypatch, *, batches, fail_new_page=False,
-                             close_error=False, fail_scroll=False):
+                             close_error=False, fail_scroll=False, click_error=False):
     """把 playwright.async_api 换成可回放的假实现，用于无浏览器集成测试。"""
-    page = _FakePage(batches, fail_scroll=fail_scroll)
+    page = _FakePage(batches, fail_scroll=fail_scroll, click_error=click_error)
     ctx = _FakeContext(page, fail_new_page=fail_new_page, close_error=close_error)
     browser = _FakeBrowser(ctx)
+    launches: list[dict] = []
+    persistents: list[tuple] = []
 
     class _Chromium:
         async def launch(self, **kw):
+            launches.append(kw)
             return browser
 
         async def launch_persistent_context(self, path, **kw):
+            persistents.append((path, kw))
             return ctx
 
     class _PW:
@@ -452,10 +639,158 @@ def _install_fake_playwright(monkeypatch, *, batches, fail_new_page=False,
     monkeypatch.setitem(sys.modules, "playwright.async_api", mod)
     monkeypatch.setattr(douyin_browser, "playwright_available", lambda: True)
     monkeypatch.setattr(douyin_browser, "ensure_playwright_temp", lambda: None)
-    return types.SimpleNamespace(page=page, ctx=ctx, browser=browser)
+    return types.SimpleNamespace(page=page, ctx=ctx, browser=browser,
+                                 launches=launches, persistents=persistents)
 
 
 _API = "https://www.douyin.com/aweme/v1/web/collects/video/list/"
+_COLLECTS_LIST_URL = "https://www.douyin.com/aweme/v1/web/collects/list/?count=20"
+
+
+def _folders_payload(*folders):
+    return {
+        "status_code": 0,
+        "collects_list": [
+            {"collects_id": cid, "collects_name": name, "total_number": 2}
+            for cid, name in folders
+        ],
+    }
+
+
+@pytest.mark.asyncio
+async def test_fetch_collect_folders_with_cookies_avoids_persistent_profile(
+        monkeypatch, tmp_path):
+    """收藏夹列表：有 Cookie 时走干净上下文，不启动持久 profile。"""
+    folders = _folders_payload(("222", "科技"))
+    fake = _install_fake_playwright(
+        monkeypatch, batches=[[(_COLLECTS_LIST_URL, folders)]])
+    r = await douyin_browser.fetch_collect_folders(
+        profile_dir=str(tmp_path / "profile"),
+        cookies={"sessionid": "abc"}, timeout_ms=300)
+    assert [f["id"] for f in r["folders"]] == ["222"]
+    assert len(fake.launches) == 1
+    assert fake.persistents == []
+    assert fake.browser.new_context_calls == [{
+        "user_agent": douyin_browser.UA,
+        "viewport": {"width": 1280, "height": 900}, "locale": "zh-CN",
+    }]
+
+
+@pytest.mark.asyncio
+async def test_fetch_collect_videos_with_cookies_avoids_persistent_profile(
+        monkeypatch, tmp_path):
+    """收藏夹视频：有 Cookie 时走干净上下文，且仍点击目标收藏夹标题。"""
+    folders = _folders_payload(("222", "科技"))
+    p0 = _vpage("201", "202", has_more=False, cursor=0)
+    fake = _install_fake_playwright(monkeypatch, batches=[
+        [(_COLLECTS_LIST_URL, folders),
+         (_API + "?collects_id=222&cursor=0", p0)],
+    ])
+    r = await douyin_browser.fetch_collect_videos(
+        "222", cursor=0, profile_dir=str(tmp_path / "profile"),
+        cookies={"sessionid": "abc"}, timeout_ms=300)
+    assert [it["aweme_id"] for it in r["items"]] == ["201", "202"]
+    assert len(fake.launches) == 1
+    assert fake.persistents == []
+    assert fake.page.clicked_texts == ["科技"]
+
+
+@pytest.mark.asyncio
+async def test_resolve_with_cookies_avoids_persistent_profile(monkeypatch, tmp_path):
+    """单视频解析：有 Cookie 时走干净上下文，不启动持久 profile。"""
+    detail = {"aweme_id": "7", "desc": "标题", "author": {"nickname": "A"},
+              "duration": 1000, "padding": "x" * 400,
+              "video": {"play_addr": {"url_list": ["http://v.mp4"]}}}
+    fake = _install_fake_playwright(monkeypatch, batches=[
+        [("https://www.douyin.com/aweme/v1/web/aweme/detail/?aweme_id=7",
+          {"aweme_detail": detail})],
+    ])
+    r = await douyin_browser.resolve(
+        "https://www.douyin.com/video/7",
+        profile_dir=str(tmp_path / "profile"),
+        cookies={"sessionid": "abc"}, timeout_ms=300)
+    assert r["id"] == "7" and r["title"] == "标题"
+    assert len(fake.launches) == 1
+    assert fake.persistents == []
+
+
+@pytest.mark.asyncio
+async def test_replay_filters_target_folder_and_clicks_title(monkeypatch):
+    """多收藏夹预取并存时只取目标收藏夹的响应，并点击目标收藏夹标题。"""
+    folders = _folders_payload(("111", "生活"), ("222", "科技"))
+    other_p0 = _vpage("9001", "9002", has_more=True, cursor=10)
+    target_p0 = _vpage("201", "202", has_more=True, cursor=10)
+    target_p1 = _vpage("203", has_more=False, cursor=0)
+    fake = _install_fake_playwright(monkeypatch, batches=[
+        [(_COLLECTS_LIST_URL, folders),
+         (_API + "?collects_id=111&cursor=0", other_p0),       # 其它收藏夹先到
+         (_API + "?collects_id=222&cursor=0", target_p0)],     # 目标收藏夹后到
+        [(_API + "?collects_id=222&cursor=10", target_p1)],    # 点击后翻出的下一页
+    ])
+    r = await douyin_browser.fetch_collect_videos("222", cursor=0, timeout_ms=600)
+    assert [it["aweme_id"] for it in r["items"]] == ["201", "202"]
+    assert r["cursor"] == 1 and r["has_more"] is True
+    assert fake.page.clicked_texts == ["科技"]
+    assert fake.ctx.closed is True and fake.browser.closed is True
+
+
+@pytest.mark.asyncio
+async def test_open_collect_videos_pages_uses_kwarg_and_url_fallback(monkeypatch):
+    """collects_id 可显式传入；直接调用方不传时从 page_url 的 query 兜底。"""
+    folders = _folders_payload(("111", "生活"), ("222", "科技"))
+    other_p0 = _vpage("9001", has_more=True, cursor=10)
+    target_p0 = _vpage("201", has_more=False, cursor=0)
+    batches = [
+        [(_COLLECTS_LIST_URL, folders),
+         (_API + "?collects_id=111&cursor=0", other_p0),
+         (_API + "?collects_id=222&cursor=0", target_p0)],
+    ]
+    fake = _install_fake_playwright(monkeypatch, batches=batches)
+    pages = await douyin_browser._open_collect_videos_pages(
+        "https://www.douyin.com/user/self?showTab=favorite_collection&showSubTab=favorite_folder",
+        0, browser_path=None, profile_dir=None, cookies=None, timeout_ms=300,
+        collects_id="222")
+    assert [p["aweme_list"][0]["aweme_id"] for p in pages] == ["201"]
+    assert fake.page.clicked_texts == ["科技"]
+
+    fake2 = _install_fake_playwright(monkeypatch, batches=batches)
+    pages2 = await douyin_browser._open_collect_videos_pages(
+        "https://www.douyin.com/user/self?showTab=favorite_collection&collects_id=222", 0,
+        browser_path=None, profile_dir=None, cookies=None, timeout_ms=300)
+    assert [p["aweme_list"][0]["aweme_id"] for p in pages2] == ["201"]
+    assert fake2.page.clicked_texts == ["科技"]
+
+
+@pytest.mark.asyncio
+async def test_open_collect_videos_pages_accepts_legacy_urls_without_collects_id(monkeypatch):
+    """历史/回放夹具的请求 URL 不带 collects_id 时仍然接收。"""
+    p0 = _vpage("1", "2", has_more=True, cursor=10)
+    p1 = _vpage("3", has_more=False, cursor=0)
+    fake = _install_fake_playwright(monkeypatch, batches=[
+        [(_API + "?cursor=0", p0)],
+        [(_API + "?cursor=10", p1)],
+    ])
+    pages = await douyin_browser._open_collect_videos_pages(
+        "https://www.douyin.com/user/self?showTab=favorite_collection&collects_id=222", 0,
+        browser_path=None, profile_dir=None, cookies=None, timeout_ms=300)
+    assert [p["aweme_list"][0]["aweme_id"] for p in pages] == ["1", "3"]
+    assert fake.ctx.closed is True and fake.browser.closed is True
+
+
+@pytest.mark.asyncio
+async def test_replay_click_error_is_swallowed(monkeypatch):
+    """点击收藏夹失败不能中断读取（已预取的首屏仍可返回）。"""
+    folders = _folders_payload(("222", "科技"))
+    p0 = _vpage("201", "202", has_more=False, cursor=0)
+    fake = _install_fake_playwright(
+        monkeypatch, click_error=True,
+        batches=[[(_COLLECTS_LIST_URL, folders),
+                  (_API + "?collects_id=222&cursor=0", p0)]])
+    pages = await douyin_browser._open_collect_videos_pages(
+        "https://www.douyin.com/user/self?showTab=favorite_collection&collects_id=222", 0,
+        browser_path=None, profile_dir=None, cookies=None, timeout_ms=300)
+    assert [p["aweme_list"][0]["aweme_id"] for p in pages] == ["201"]
+    assert fake.page.clicked_texts == []
 
 
 @pytest.mark.asyncio

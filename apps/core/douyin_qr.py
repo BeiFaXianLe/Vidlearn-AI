@@ -25,11 +25,7 @@ class DouyinQRUnavailable(Exception):
 def _available() -> bool:
     try:
         from playwright.sync_api import sync_playwright  # noqa: F401
-    except Exception:
-        return False
-    try:
-        from apps.core import douyin_browser
-        return bool(douyin_browser.find_chrome())
+        return True
     except Exception:
         return False
 

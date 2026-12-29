@@ -79,7 +79,7 @@ def test_credential_roundtrip(tmp_path):
 
 def test_credential_backend_reported(tmp_path):
     p = FileCredentialProvider(tmp_path / "cred")
-    assert p.backend in ("dpapi", "memory-only")
+    assert p.backend in ("dpapi", "fernet", "memory-only")
 
 
 def test_credential_bad_input(tmp_path):

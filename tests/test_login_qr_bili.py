@@ -4,8 +4,22 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
+
+
+def _install_mock_transport(monkeypatch, handler):
+    """把 api_login_qr 内建的 httpx.AsyncClient 接到 MockTransport（不发真实网络）。"""
+    import apps.api_login_qr as qr
+
+    real_client = httpx.AsyncClient
+
+    def fake_client(*args, **kwargs):
+        kwargs.setdefault("transport", httpx.MockTransport(handler))
+        return real_client(*args, **kwargs)
+
+    monkeypatch.setattr(qr.httpx, "AsyncClient", fake_client)
 
 
 def _client(tmp_path, monkeypatch):
@@ -17,6 +31,52 @@ def _client(tmp_path, monkeypatch):
     monkeypatch.delenv("VIDLEARN_AUTH_PASS", raising=False)
     importlib.reload(main_mod)
     return TestClient(main_mod.app)
+
+
+@pytest.mark.asyncio
+async def test_generate_qr_sends_browser_ua(monkeypatch):
+    """passport 接口对 python-httpx 默认 UA 返回 412 HTML，必须带浏览器 UA。"""
+    import apps.api_login_qr as qr
+
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["ua"] = request.headers.get("user-agent", "")
+        seen["url"] = str(request.url)
+        return httpx.Response(200, json={
+            "code": 0,
+            "data": {"qrcode_key": "K1", "url": "https://passport.bilibili.com/q?k=1"},
+        })
+
+    _install_mock_transport(monkeypatch, handler)
+    r = await qr.generate_qr()
+    assert r == {"ok": True, "key": "K1", "url": "https://passport.bilibili.com/q?k=1"}
+    assert seen["url"] == qr.GEN_URL
+    assert seen["ua"].startswith("Mozilla/5.0")
+    assert "python-httpx" not in seen["ua"]
+
+
+@pytest.mark.asyncio
+async def test_poll_qr_sends_browser_ua_and_reads_cookie(monkeypatch):
+    """轮询同样需要浏览器 UA，并能从 JSON 成功响应里取出 Cookie。"""
+    import apps.api_login_qr as qr
+
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["ua"] = request.headers.get("user-agent", "")
+        seen["url"] = str(request.url)
+        return httpx.Response(
+            200, json={"code": 0, "data": {"code": 0}},
+            headers={"set-cookie": "SESSDATA=sess123; Path=/; Domain=.bilibili.com"})
+
+    _install_mock_transport(monkeypatch, handler)
+    r = await qr.poll_qr("KEY1")
+    assert r["status"] == "success"
+    assert "SESSDATA=sess123" in (r["cookie"] or "")
+    assert "qrcode_key=KEY1" in seen["url"]
+    assert seen["ua"].startswith("Mozilla/5.0")
+    assert "python-httpx" not in seen["ua"]
 
 
 def test_generate_returns_key_and_image(tmp_path, monkeypatch):

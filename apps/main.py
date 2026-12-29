@@ -82,6 +82,8 @@ from apps.api_s10_settings import router as s10_router  # noqa: E402
 from apps.api_s11_docs import router as s11_docs_router  # noqa: E402
 from apps.api_push import router as push_router  # noqa: E402
 from apps.api_login_qr import router as login_qr_router  # noqa: E402
+from apps.api_share import public_router as share_public_router  # noqa: E402
+from apps.api_share import router as share_router  # noqa: E402
 
 app.include_router(s2_router)
 app.include_router(s3_router)
@@ -96,6 +98,8 @@ app.include_router(s10_router)
 app.include_router(s11_docs_router)
 app.include_router(push_router)
 app.include_router(login_qr_router)
+app.include_router(share_router)
+app.include_router(share_public_router)
 
 
 @app.get("/api/health")

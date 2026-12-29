@@ -19,6 +19,25 @@ def _client(tmp_path, monkeypatch):
     return TestClient(main_mod.app)
 
 
+def test_available_without_system_chrome(monkeypatch):
+    """服务器没有系统 Chrome 时，Playwright 自带 Chromium 仍应视为可用。"""
+    import apps.core.douyin_qr as dq
+    from apps.core import douyin_browser
+
+    pytest.importorskip("playwright.sync_api")
+    monkeypatch.setattr(douyin_browser, "find_chrome", lambda: None)
+    assert dq._available() is True
+
+
+def test_unavailable_without_playwright(monkeypatch):
+    """Playwright 不可导入时仍判为不可用。"""
+    import apps.core.douyin_qr as dq
+
+    monkeypatch.setitem(sys.modules, "playwright", None)
+    monkeypatch.setitem(sys.modules, "playwright.sync_api", None)
+    assert dq._available() is False
+
+
 def test_qr_returns_session_and_image(tmp_path, monkeypatch):
     import apps.core.douyin_qr as dq
 
